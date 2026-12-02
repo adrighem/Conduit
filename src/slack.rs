@@ -2931,7 +2931,7 @@ fn iso_base_media_has_brand(bytes: &[u8], mut matches_brand: impl FnMut(&[u8]) -
     let compatible_end = bytes.len().min(64);
     bytes
         .get(16..compatible_end)
-        .is_some_and(|brands| brands.chunks_exact(4).any(matches_brand))
+        .is_some_and(|brands| brands.as_chunks::<4>().0.iter().any(|b| matches_brand(b)))
 }
 
 fn ensure_media_size(size: Option<u64>) -> Result<()> {
