@@ -942,6 +942,8 @@ pub(crate) fn build_timeline_message_widget_with_root(
         body_box.append(&thread_footer);
     }
 
+    let row_box = wrap_with_unread_separator_if_needed(root_box, &message.ts, context);
+
     if let Some(cb) = on_hover {
         let motion = gtk::EventControllerMotion::new();
         let cb_enter = cb.clone();
@@ -959,8 +961,8 @@ pub(crate) fn build_timeline_message_widget_with_root(
         motion.connect_leave(move |_| {
             cb_leave(HoverEvent::Leave);
         });
-        root_box.add_controller(motion);
+        row_box.add_controller(motion);
     }
 
-    wrap_with_unread_separator_if_needed(root_box, &message.ts, context)
+    row_box
 }

@@ -111,6 +111,11 @@ fn build_quick_bar(
         bar_motion,
         can_mark_unread,
     } = *state;
+    // Pop down any open popover before removing its parent menu button.
+    let existing_popover = current_popover.borrow().clone();
+    if let Some(popover) = existing_popover {
+        popover.popdown();
+    }
     while let Some(child) = quick_bar.first_child() {
         quick_bar.remove(&child);
     }
@@ -322,7 +327,9 @@ fn build_quick_bar(
 
     {
         let target = target.clone();
+        let hover_generation = hover_generation.clone();
         popover.connect_show(move |p| {
+            hover_generation.set(hover_generation.get().wrapping_add(1));
             menu_target.replace(target.borrow().clone());
             crate::debug::log(
                 "quickbar",
@@ -336,20 +343,27 @@ fn build_quick_bar(
         let bar_motion = bar_motion.clone();
         let quick_bar_weak = quick_bar.downgrade();
         popover.connect_closed(move |p| {
-            let contains_pointer = bar_motion.contains_pointer();
+            // Invalidate any pending leave-hide timer from before the popover
+            // took or released the grab.
+            hover_generation.set(hover_generation.get().wrapping_add(1));
+            let bar_contains_pointer = bar_motion.contains_pointer();
+            let row_contains_pointer = hovered
+                .borrow()
+                .as_ref()
+                .is_some_and(|current| widget_contains_pointer(&current.row));
+            let contains_pointer = bar_contains_pointer || row_contains_pointer;
             crate::debug::log(
                 "quickbar",
                 &format!(
-                    "popover closed is_visible={} bar_contains_pointer={contains_pointer}",
+                    "popover closed is_visible={} bar_contains_pointer={bar_contains_pointer} row_contains_pointer={row_contains_pointer}",
                     p.is_visible()
                 ),
             );
             // The pointer never crosses the bar's boundary while the popover
             // has the grab, so no fresh `Enter` arrives here to tell us the
-            // user is still hovering - ask the bar's own motion controller
-            // directly instead of guessing from stale crossing events.
+            // user is still hovering - ask the motion controllers directly
+            // instead of guessing from stale crossing events.
             if !contains_pointer {
-                hover_generation.set(hover_generation.get().wrapping_add(1));
                 *hovered.borrow_mut() = None;
                 if let Some(bar) = quick_bar_weak.upgrade() {
                     bar.set_visible(false);
@@ -358,7 +372,7 @@ fn build_quick_bar(
             } else {
                 crate::debug::log(
                     "quickbar",
-                    "popover closed -> pointer still over bar, keeping it visible",
+                    "popover closed -> pointer still over bar or row, keeping it visible",
                 );
             }
         });
@@ -366,4 +380,12 @@ fn build_quick_bar(
 
     overflow_btn.set_popover(Some(&popover));
     quick_bar.append(&overflow_btn);
+}
+
+fn widget_contains_pointer(widget: &gtk::Widget) -> bool {
+    widget
+        .observe_controllers()
+        .into_iter()
+        .filter_map(|item| item.ok()?.downcast::<gtk::EventControllerMotion>().ok())
+        .any(|motion| motion.contains_pointer())
 }

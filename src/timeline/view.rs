@@ -370,6 +370,55 @@ fn sanitize_row_widget(root: &Widget) {
     }
 }
 
+pub(super) fn popdown_current_popover(current_popover: &RefCell<Option<gtk::Popover>>) {
+    // Clone before popping down so `current_popover` is neither held across
+    // signal emission nor cleared (the cached quick bar reuses the popover).
+    let popover = current_popover.borrow().clone();
+    if let Some(popover) = popover {
+        popover.popdown();
+    }
+}
+
+fn schedule_quick_bar_hide(
+    source: &'static str,
+    hover_generation: &Rc<Cell<u64>>,
+    hovered: &Rc<RefCell<Option<HoveredMessage>>>,
+    quick_bar_weak: &glib::WeakRef<Box>,
+    current_popover: &Rc<RefCell<Option<gtk::Popover>>>,
+) {
+    hover_generation.set(hover_generation.get().wrapping_add(1));
+    let expected = hover_generation.get();
+    crate::debug::log(
+        "quickbar",
+        &format!("{source} generation={expected} scheduling hide check in 150ms"),
+    );
+    let hovered = hovered.clone();
+    let quick_bar_weak = quick_bar_weak.clone();
+    let hover_generation = hover_generation.clone();
+    let current_popover = current_popover.clone();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+        let popover_open = current_popover
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.is_visible());
+        let current_generation = hover_generation.get();
+        let stale = current_generation != expected;
+        crate::debug::log(
+            "quickbar",
+            &format!(
+                "{source} timeout fired expected_gen={expected} current_gen={current_generation} stale={stale} popover_open={popover_open} will_hide={}",
+                !stale && !popover_open
+            ),
+        );
+        if current_generation == expected && !popover_open {
+            *hovered.borrow_mut() = None;
+            if let Some(bar) = quick_bar_weak.upgrade() {
+                bar.set_visible(false);
+            }
+        }
+    });
+}
+
 /// Moves focus out of `item`'s outgoing child, reconciles hover/quick-bar
 /// state, strips focus-target CSS and sanitizes menus, transient popovers and
 /// text selections. When `keep_hover_ts` is `None` (separator replacement,
@@ -402,9 +451,7 @@ fn prepare_item_for_child_change(
     {
         let force_close = keep_hover_ts.is_none();
         if force_close {
-            if let Some(popover) = current_popover.borrow_mut().take() {
-                popover.popdown();
-            }
+            popdown_current_popover(current_popover);
         }
         let popover_open = !force_close
             && current_popover
@@ -526,37 +573,13 @@ impl NativeTimelineView {
             let quick_bar_weak = quick_bar.downgrade();
             let current_popover = current_popover.clone();
             bar_motion.connect_leave(move |_| {
-                hover_generation.set(hover_generation.get().wrapping_add(1));
-                let expected = hover_generation.get();
-                crate::debug::log(
-                    "quickbar",
-                    &format!("bar_motion leave generation={expected} scheduling hide check in 150ms"),
+                schedule_quick_bar_hide(
+                    "bar_motion leave",
+                    &hover_generation,
+                    &hovered,
+                    &quick_bar_weak,
+                    &current_popover,
                 );
-                let hovered = hovered.clone();
-                let quick_bar_weak = quick_bar_weak.clone();
-                let hover_generation = hover_generation.clone();
-                let current_popover = current_popover.clone();
-                glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
-                    let popover_open = current_popover
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|p| p.is_visible());
-                    let current_generation = hover_generation.get();
-                    let stale = current_generation != expected;
-                    crate::debug::log(
-                        "quickbar",
-                        &format!(
-                            "bar_motion leave timeout fired expected_gen={expected} current_gen={current_generation} stale={stale} popover_open={popover_open} will_hide={}",
-                            !stale && !popover_open
-                        ),
-                    );
-                    if current_generation == expected && !popover_open {
-                        *hovered.borrow_mut() = None;
-                        if let Some(bar) = quick_bar_weak.upgrade() {
-                            bar.set_visible(false);
-                        }
-                    }
-                });
             });
         }
         quick_bar.add_controller(bar_motion.clone());
@@ -643,13 +666,18 @@ impl NativeTimelineView {
                             hover_generation.get()
                         ),
                     );
+                    if already_showing_this_message {
+                        *hovered.borrow_mut() = Some(HoveredMessage { row, ts });
+                        return;
+                    }
+                    // Pop down any popover open for a previous row before
+                    // recording the new hover, since `popdown` emits `closed`
+                    // synchronously and may clear `hovered`.
+                    popdown_current_popover(&current_popover);
                     *hovered.borrow_mut() = Some(HoveredMessage {
                         row,
                         ts: ts.clone(),
                     });
-                    if already_showing_this_message {
-                        return;
-                    }
                     if let Some(ctx) = context_for_hover.borrow().as_ref() {
                         // Read on hover, not at bind: reacting
                         // changes them without rebuilding rows. The
@@ -673,46 +701,17 @@ impl NativeTimelineView {
                                     .is_some_and(|(_, thread_ts)| thread_ts.is_none()),
                             },
                         );
+                        quick_bar.set_visible(true);
+                        overlay.queue_allocate();
                     }
-                    quick_bar.set_visible(true);
-                    overlay.queue_allocate();
                 }
                 HoverEvent::Leave => {
-                    hover_generation.set(hover_generation.get().wrapping_add(1));
-                    let expected = hover_generation.get();
-                    crate::debug::log(
-                        "quickbar",
-                        &format!(
-                            "row HoverLeave generation={expected} scheduling hide check in 150ms"
-                        ),
-                    );
-                    let hovered = hovered.clone();
-                    let quick_bar_weak = quick_bar.downgrade();
-                    let hover_generation = hover_generation.clone();
-                    let current_popover = current_popover.clone();
-                    glib::timeout_add_local_once(
-                        std::time::Duration::from_millis(150),
-                        move || {
-                            let popover_open = current_popover
-                                .borrow()
-                                .as_ref()
-                                .is_some_and(|p| p.is_visible());
-                            let current_generation = hover_generation.get();
-                            let stale = current_generation != expected;
-                            crate::debug::log(
-                                "quickbar",
-                                &format!(
-                                    "row HoverLeave timeout fired expected_gen={expected} current_gen={current_generation} stale={stale} popover_open={popover_open} will_hide={}",
-                                    !stale && !popover_open
-                                ),
-                            );
-                            if current_generation == expected && !popover_open {
-                                *hovered.borrow_mut() = None;
-                                if let Some(bar) = quick_bar_weak.upgrade() {
-                                    bar.set_visible(false);
-                                }
-                            }
-                        },
+                    schedule_quick_bar_hide(
+                        "row HoverLeave",
+                        &hover_generation,
+                        &hovered,
+                        &quick_bar.downgrade(),
+                        &current_popover,
                     );
                 }
             })
@@ -1057,11 +1056,13 @@ impl NativeTimelineView {
         {
             let hovered = hovered.clone();
             let hover_generation = hover_generation.clone();
+            let current_popover = current_popover.clone();
             let quick_bar_weak = quick_bar.downgrade();
             scrolled_window
                 .vadjustment()
                 .connect_value_changed(move |_| {
                     hover_generation.set(hover_generation.get().wrapping_add(1));
+                    popdown_current_popover(&current_popover);
                     *hovered.borrow_mut() = None;
                     if let Some(bar) = quick_bar_weak.upgrade() {
                         bar.set_visible(false);
@@ -1370,10 +1371,11 @@ impl NativeTimelineView {
                 let (_, bar_h, _, _) = widget.measure(gtk::Orientation::Vertical, -1);
                 let overlay_width = ov.width();
                 let max_x = (overlay_width - bar_w).max(0) as f32;
+                let max_y = (ov.height() - bar_h).max(0) as f32;
                 let x = (bounds.x() + bounds.width() - bar_w as f32 - 8.0)
                     .max(4.0)
                     .min(max_x.max(4.0));
-                let y = bounds.y().max(0.0);
+                let y = bounds.y().max(0.0).min(max_y);
                 Some(gtk::gdk::Rectangle::new(
                     x.round() as i32,
                     y.round() as i32,

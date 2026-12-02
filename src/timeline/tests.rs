@@ -3073,6 +3073,124 @@ mod graphical {
     }
 
     #[test]
+    fn quick_bar_popover_lifecycle_bumps_generation_and_pops_down_on_rebuild() {
+        run_gtk_test(|| {
+            use crate::timeline::quick_actions::{
+                show_quick_bar_for, QuickBarCache, QuickBarState,
+            };
+
+            let window = gtk::Window::new();
+            let quick_bar = Box::new(Orientation::Horizontal, 2);
+            window.set_child(Some(&quick_bar));
+            window.present();
+            pump_until(500, || window.is_visible());
+
+            let on_action: ActionSlot = Rc::new(RefCell::new(None));
+            let hover_generation = Rc::new(Cell::new(0u64));
+            let hovered = Rc::new(RefCell::new(None));
+            let current_popover = Rc::new(RefCell::new(None));
+            let bar_motion = gtk::EventControllerMotion::new();
+            quick_bar.add_controller(bar_motion.clone());
+
+            let state = QuickBarState {
+                on_action: &on_action,
+                hover_generation: &hover_generation,
+                hovered: &hovered,
+                current_popover: &current_popover,
+                bar_motion: &bar_motion,
+                can_mark_unread: true,
+            };
+            let mut context = test_context();
+            context.recent_reactions = vec!["tada".to_string()];
+            let cache = QuickBarCache::default();
+
+            show_quick_bar_for(&quick_bar, &cache, "1.000001", &context, &state);
+            quick_bar.set_visible(true);
+
+            let first_popover = current_popover
+                .borrow()
+                .clone()
+                .expect("popover created on build");
+            let gen_before_show = hover_generation.get();
+            first_popover.popup();
+            pump_until(500, || first_popover.is_visible());
+            assert!(
+                hover_generation.get() > gen_before_show,
+                "popover show must invalidate pending leave timers"
+            );
+
+            // Rebuilding while the popover is open must pop down the old one.
+            context.recent_reactions = vec!["eyes".to_string()];
+            show_quick_bar_for(&quick_bar, &cache, "1.000002", &context, &state);
+            pump_until(500, || !first_popover.is_visible());
+
+            let second_popover = current_popover
+                .borrow()
+                .clone()
+                .expect("rebuilt popover tracked");
+            assert_ne!(first_popover, second_popover);
+
+            // Force-closing via popdown_current_popover must preserve tracking.
+            quick_bar.set_visible(true);
+            second_popover.popup();
+            pump_until(500, || second_popover.is_visible());
+            let gen_before_close = hover_generation.get();
+            crate::timeline::view::popdown_current_popover(&current_popover);
+            pump_until(500, || !second_popover.is_visible());
+            assert!(
+                current_popover.borrow().is_some(),
+                "force close must not clear current_popover tracking"
+            );
+            assert!(
+                hover_generation.get() > gen_before_close,
+                "popover closed must bump hover_generation"
+            );
+            assert!(
+                !quick_bar.get_visible(),
+                "quick bar hides when popover closes with pointer away"
+            );
+
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn unread_separator_row_attaches_hover_controller_to_outer_widget() {
+        run_gtk_test(|| {
+            let msg = SlackMessage {
+                ts: "1700000000.000100".to_string(),
+                text: Some("hello unread".to_string()),
+                user: Some("U1".to_string()),
+                ..Default::default()
+            };
+            let mut context = test_context();
+            context.unread_separator_ts = Some(msg.ts.clone());
+            let on_hover: Rc<dyn Fn(crate::timeline::actions::HoverEvent)> = Rc::new(|_| {});
+
+            let row_widget = build_timeline_message_widget(
+                &msg,
+                &context,
+                None,
+                None,
+                None,
+                Some(&on_hover),
+                None,
+                true,
+            );
+            let expected_widget: Widget = row_widget.clone().upcast();
+            let has_outer_motion = row_widget
+                .observe_controllers()
+                .into_iter()
+                .filter_map(|item| item.ok()?.downcast::<gtk::EventControllerMotion>().ok())
+                .any(|motion| motion.widget().as_ref() == Some(&expected_widget));
+            assert!(
+                has_outer_motion,
+                "hover motion controller must live on the outer row widget so current.row matches item.child()"
+            );
+        });
+    }
+
+    #[test]
     fn test_small_png_and_jpeg_reaction_emoji_decode_in_process_at_32px_layout() {
         run_gtk_test(|| {
             let decodes = ManualDecodes::install();
