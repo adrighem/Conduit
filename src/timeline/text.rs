@@ -172,15 +172,52 @@ fn link_action(href: &str) -> TimelineAction {
     }
 }
 
+pub(super) fn label_click_rect(
+    label: &Label,
+    click: Option<(f64, f64)>,
+) -> Option<gtk::gdk::Rectangle> {
+    let (x, y) = click?;
+    let x_px = x.round() as i32;
+    let y_px = y.round() as i32;
+    let (lx, ly) = label.layout_offsets();
+    let px = (x_px - lx).saturating_mul(pango::SCALE);
+    let py = (y_px - ly).saturating_mul(pango::SCALE);
+    let layout = label.layout();
+    let (inside, index, _) = layout.xy_to_index(px, py);
+    if inside {
+        let pos = layout.index_to_pos(index);
+        let rect_y = ly + pos.y() / pango::SCALE;
+        let rect_h = (pos.height() / pango::SCALE).max(1);
+        return Some(gtk::gdk::Rectangle::new(x_px, rect_y, 1, rect_h));
+    }
+    Some(gtk::gdk::Rectangle::new(x_px, y_px, 1, 1))
+}
+
 pub(crate) fn attach_label_links(
     label: &Label,
     context: &MessageRenderContext,
     on_action: Option<&ActionHandler>,
 ) {
+    let last_click: Rc<std::cell::Cell<Option<(f64, f64)>>> = Rc::new(std::cell::Cell::new(None));
+    {
+        let last_click = last_click.clone();
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        click.connect_released(move |_, _, x, y| {
+            last_click.set(Some((x, y)));
+            let last_click = last_click.clone();
+            glib::idle_add_local_once(move || {
+                last_click.set(None);
+            });
+        });
+        label.add_controller(click);
+    }
+
     let current_user_id = context.current_user_id.clone();
     let bot_user_ids = Arc::clone(&context.bot_user_ids);
     let on_action = on_action.cloned();
     label.connect_activate_link(move |label, uri| {
+        let pointing_to = label_click_rect(label, last_click.take());
         if let Some(user_id) = uri.strip_prefix("conduit-user://") {
             if let Some(on_action) = on_action.as_ref() {
                 crate::author_menu::show_user_mention_popover(
@@ -189,7 +226,7 @@ pub(crate) fn attach_label_links(
                     current_user_id.as_deref(),
                     &bot_user_ids,
                     on_action.clone(),
-                    None,
+                    pointing_to,
                 );
             }
             glib::Propagation::Stop
@@ -200,7 +237,7 @@ pub(crate) fn attach_label_links(
                     label,
                     channel_id,
                     on_action.clone(),
-                    None,
+                    pointing_to,
                 );
             }
             glib::Propagation::Stop

@@ -3191,6 +3191,40 @@ mod graphical {
     }
 
     #[test]
+    fn label_mention_click_rect_anchors_at_clicked_line_and_x() {
+        run_gtk_test(|| {
+            let window = gtk::Window::new();
+            window.set_default_size(600, 120);
+            let label = Label::new(None);
+            label.set_use_markup(true);
+            label.set_wrap(true);
+            label.set_xalign(0.0);
+            label.set_valign(gtk::Align::Start);
+            label.set_markup(
+                "So <a href=\"conduit-user://U1\">@Mohulk</a>, we create new buckets and later copy data?\nSecond line of text",
+            );
+            window.set_child(Some(&label));
+            window.present();
+            pump_until(500, || window.is_visible() && label.width() > 200);
+
+            assert_eq!(crate::timeline::text::label_click_rect(&label, None), None);
+            let (_, ly) = label.layout_offsets();
+            let rect =
+                crate::timeline::text::label_click_rect(&label, Some((42.0, (ly + 6) as f64)))
+                    .expect("click produces pointing_to rectangle");
+            assert_eq!(rect.x(), 42);
+            assert_eq!(rect.width(), 1);
+            assert!(
+                rect.height() >= 8 && rect.height() < label.height(),
+                "expected single-line height, got rect={rect:?} label_h={}",
+                label.height()
+            );
+
+            window.destroy();
+        });
+    }
+
+    #[test]
     fn test_small_png_and_jpeg_reaction_emoji_decode_in_process_at_32px_layout() {
         run_gtk_test(|| {
             let decodes = ManualDecodes::install();
