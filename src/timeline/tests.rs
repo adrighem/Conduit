@@ -106,6 +106,14 @@ fn start_gtk_test_runner() -> GtkTestRunner {
                 Err(_) => Err("gtk::init panicked".to_string()),
             };
             let ok = init.is_ok();
+            if ok {
+                // A host input method module (IBus) asks for the X11 window
+                // of surfaces that are already gone and segfaults under
+                // Xvfb, so tests always use GTK's built-in one.
+                if let Some(settings) = gtk::Settings::default() {
+                    settings.set_gtk_im_module(Some("gtk-im-context-simple"));
+                }
+            }
             let _ = init_tx.send(init);
             if !ok {
                 return;
