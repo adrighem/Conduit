@@ -207,7 +207,8 @@ defensively and falls back to normal Web API refreshes when needed.
   history.
 - Paged history and threads, persistent drafts, people and emoji completion, file
   uploads, clipboard-image uploads, reactions, legacy message stars, forwarding,
-  and read markers.
+  and read markers. A thread reply, with or without files, can also be sent to
+  the channel ("Also send to channel" in the thread composer).
 - Sanitized rendering for Slack links and mentions, edited and deleted message
   states, common Block Kit and bot attachments, code blocks, media previews, and
   custom emoji.

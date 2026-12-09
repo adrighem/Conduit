@@ -1752,6 +1752,7 @@ impl SlackApi {
         blocks_json: Option<&str>,
         attachments_json: Option<&str>,
         thread_ts: Option<&str>,
+        reply_broadcast: bool,
     ) -> Result<SlackMessage> {
         let client_msg_id = next_client_message_id();
         let params = post_message_params(
@@ -1760,6 +1761,7 @@ impl SlackApi {
             blocks_json,
             attachments_json,
             thread_ts,
+            reply_broadcast,
             &client_msg_id,
         );
 
@@ -1976,6 +1978,36 @@ impl SlackApi {
             ));
         }
         Ok(complete.files)
+    }
+
+    /// "Also send to channel" for a file reply. `files.completeUploadExternal`
+    /// has no broadcast option and shares the upload asynchronously, so this
+    /// waits for the reply to exist and then broadcasts it with `chat.update`.
+    pub async fn broadcast_file_reply(
+        &self,
+        channel_id: &str,
+        thread_ts: &str,
+        file_id: &str,
+        blocks_json: Option<&str>,
+    ) -> Result<()> {
+        let mut reply_ts = None;
+        for attempt in 0..FILE_SHARE_POLL_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(FILE_SHARE_POLL_INTERVAL).await;
+            }
+            let response: FileSharesResponse = self
+                .post_form("files.info", &[("file", file_id.to_string())])
+                .await?;
+            reply_ts = shared_reply_ts(&response.file, channel_id, thread_ts);
+            if reply_ts.is_some() {
+                break;
+            }
+        }
+        let reply_ts = reply_ts
+            .ok_or_else(|| SlackError::validation("Slack did not report the uploaded reply"))?;
+        let params = broadcast_reply_params(channel_id, &reply_ts, blocks_json);
+        let _: BasicResponse = self.post_form("chat.update", &params).await?;
+        Ok(())
     }
 
     fn ensure_trusted_upload_url(&self, url: &str) -> Result<()> {
@@ -2238,6 +2270,7 @@ fn post_message_params(
     blocks_json: Option<&str>,
     attachments_json: Option<&str>,
     thread_ts: Option<&str>,
+    reply_broadcast: bool,
     client_msg_id: &str,
 ) -> Vec<(&'static str, String)> {
     let mut params = vec![
@@ -2255,6 +2288,10 @@ fn post_message_params(
     }
     if let Some(thread_ts) = thread_ts.filter(|thread_ts| !thread_ts.trim().is_empty()) {
         params.push(("thread_ts", thread_ts.to_string()));
+        // "Also send to channel": Slack only accepts it on a thread reply.
+        if reply_broadcast {
+            params.push(("reply_broadcast", "true".to_string()));
+        }
     }
     params
 }
@@ -2342,6 +2379,49 @@ fn merge_updated_message(
         });
     message.refresh_canonical_content();
     message
+}
+
+/// How often and how long `broadcast_file_reply` waits for Slack to share a
+/// completed upload into the thread.
+const FILE_SHARE_POLL_ATTEMPTS: usize = 8;
+const FILE_SHARE_POLL_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 1 } else { 400 });
+
+/// The newest message that shares `file` as a reply in `thread_ts`, read from
+/// the `shares` map of a `files.info` file object.
+fn shared_reply_ts(file: &Value, channel_id: &str, thread_ts: &str) -> Option<String> {
+    ["public", "private"]
+        .into_iter()
+        .filter_map(|visibility| {
+            file.get("shares")?
+                .get(visibility)?
+                .get(channel_id)?
+                .as_array()
+        })
+        .flatten()
+        .filter(|share| share.get("thread_ts").and_then(Value::as_str) == Some(thread_ts))
+        .filter_map(|share| share.get("ts").and_then(Value::as_str))
+        .max()
+        .map(ToString::to_string)
+}
+
+/// `chat.update` that only broadcasts: the reply keeps its text and files.
+/// The submitted blocks are resent unchanged because Slack wants content on
+/// every update.
+fn broadcast_reply_params(
+    channel_id: &str,
+    reply_ts: &str,
+    blocks_json: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    let mut params = vec![
+        ("channel", channel_id.to_string()),
+        ("ts", reply_ts.to_string()),
+        ("reply_broadcast", "true".to_string()),
+    ];
+    if let Some(blocks_json) = blocks_json.filter(|blocks| !blocks.trim().is_empty()) {
+        params.push(("blocks", blocks_json.to_string()));
+    }
+    params
 }
 
 fn complete_upload_params(
@@ -3283,6 +3363,15 @@ struct FileInfoResponse {
     file: SlackFile,
 }
 impl_slack_response!(FileInfoResponse);
+
+/// `files.info` kept raw: only the `shares` map is read.
+#[derive(Debug, Deserialize)]
+struct FileSharesResponse {
+    ok: bool,
+    error: Option<String>,
+    file: Value,
+}
+impl_slack_response!(FileSharesResponse);
 
 #[derive(Debug, Deserialize)]
 struct UserInfoResponse {

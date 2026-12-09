@@ -3231,7 +3231,7 @@ fn composer_tools_follow_submission_edit_and_draft_state() {
         .and_then(|(_, rest)| rest.split_once("fn refresh_composer_placeholders"))
         .map(|(body, _)| body)
         .expect("tool sensitivity should be bounded");
-    assert!(body.contains("slash.set_sensitive(idle && !editing && empty)"));
+    assert!(body.contains("thread_broadcast_check.set_sensitive(idle && !editing)"));
     for control in ["toggle", "emoji", "mention"] {
         assert!(body.contains(&format!("{control}.set_sensitive(idle)")));
     }
@@ -3390,10 +3390,9 @@ fn composer_is_a_card_with_auto_height_and_no_resize_handle() {
         "GtkToggleButton\" id=\"thread_format_toggle",
         "GtkButton\" id=\"message_emoji_button",
         "GtkButton\" id=\"message_mention_button",
-        "GtkButton\" id=\"message_slash_button",
         "GtkButton\" id=\"thread_emoji_button",
         "GtkButton\" id=\"thread_mention_button",
-        "GtkButton\" id=\"thread_slash_button",
+        "GtkCheckButton\" id=\"thread_broadcast_check",
         "GtkLabel\" id=\"message_placeholder",
         "GtkLabel\" id=\"thread_placeholder",
         "GtkScrolledWindow\" id=\"message_scrolled_window",
@@ -3406,6 +3405,7 @@ fn composer_is_a_card_with_auto_height_and_no_resize_handle() {
             "missing composer card UI {required}"
         );
     }
+    assert!(!template.contains("slash_button"));
     assert!(!template.contains("composer_resize_handle"));
     assert!(!template.contains("composer-resize-handle"));
 

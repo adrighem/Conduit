@@ -426,8 +426,6 @@ mod imp {
         #[template_child]
         pub message_mention_button: TemplateChild<gtk::Button>,
         #[template_child]
-        pub message_slash_button: TemplateChild<gtk::Button>,
-        #[template_child]
         pub message_placeholder: TemplateChild<gtk::Label>,
         #[template_child]
         pub message_scrolled_window: TemplateChild<gtk::ScrolledWindow>,
@@ -490,7 +488,7 @@ mod imp {
         #[template_child]
         pub thread_mention_button: TemplateChild<gtk::Button>,
         #[template_child]
-        pub thread_slash_button: TemplateChild<gtk::Button>,
+        pub thread_broadcast_check: TemplateChild<gtk::CheckButton>,
         #[template_child]
         pub thread_placeholder: TemplateChild<gtk::Label>,
         #[template_child]
@@ -5881,20 +5879,18 @@ impl ConduitWindow {
 
     fn setup_composer_card(&self, target: ComposerTarget) {
         let imp = self.imp();
-        let (toggle, revealer, emoji, mention, slash) = match target {
+        let (toggle, revealer, emoji, mention) = match target {
             ComposerTarget::Message => (
                 imp.message_format_toggle.get(),
                 imp.message_format_revealer.get(),
                 imp.message_emoji_button.get(),
                 imp.message_mention_button.get(),
-                imp.message_slash_button.get(),
             ),
             ComposerTarget::Thread => (
                 imp.thread_format_toggle.get(),
                 imp.thread_format_revealer.get(),
                 imp.thread_emoji_button.get(),
                 imp.thread_mention_button.get(),
-                imp.thread_slash_button.get(),
             ),
         };
         toggle
@@ -5904,7 +5900,6 @@ impl ConduitWindow {
         toggle.update_property(&[gtk::accessible::Property::Label(&gettext("Formatting"))]);
         emoji.update_property(&[gtk::accessible::Property::Label(&gettext("Emoji"))]);
         mention.update_property(&[gtk::accessible::Property::Label(&gettext("Mention"))]);
-        slash.update_property(&[gtk::accessible::Property::Label(&gettext("Slash command"))]);
 
         let weak_window = self.downgrade();
         emoji.connect_clicked(move |button| {
@@ -5916,12 +5911,6 @@ impl ConduitWindow {
         mention.connect_clicked(move |_| {
             if let Some(window) = weak_window.upgrade() {
                 window.insert_composer_trigger(target, '@');
-            }
-        });
-        let weak_window = self.downgrade();
-        slash.connect_clicked(move |_| {
-            if let Some(window) = weak_window.upgrade() {
-                window.insert_composer_trigger(target, '/');
             }
         });
 
@@ -5947,26 +5936,17 @@ impl ConduitWindow {
         self.refresh_composer_card(target);
     }
 
-    /// Inserts a completion trigger (`@` or `/`) at the caret and refocuses the
+    /// Inserts a completion trigger (`@`) at the caret and refocuses the
     /// composer so the existing completion popover takes over.
     fn insert_composer_trigger(&self, target: ComposerTarget, trigger: char) {
         let text_view = self.composer_text_view(target);
         let buffer = text_view.buffer();
-        match trigger {
-            '/' => {
-                if buffer.char_count() == 0 {
-                    buffer.insert_at_cursor("/");
-                }
-            }
-            _ => {
-                let mut previous = buffer.iter_at_offset(buffer.cursor_position());
-                let needs_space = previous.backward_char() && !previous.char().is_whitespace();
-                if needs_space {
-                    buffer.insert_at_cursor(" ");
-                }
-                buffer.insert_at_cursor(&trigger.to_string());
-            }
+        let mut previous = buffer.iter_at_offset(buffer.cursor_position());
+        let needs_space = previous.backward_char() && !previous.char().is_whitespace();
+        if needs_space {
+            buffer.insert_at_cursor(" ");
         }
+        buffer.insert_at_cursor(&trigger.to_string());
         text_view.grab_focus();
     }
 
@@ -5987,33 +5967,32 @@ impl ConduitWindow {
         }
     }
 
-    /// Emoji, mention, Aa and slash buttons follow the draft state: all are off
-    /// while an edit is being submitted, and the slash button only makes sense
-    /// on an empty draft outside edit mode.
+    /// Emoji, mention and Aa buttons follow the draft state: all are off while
+    /// an edit is being submitted. The thread's "Also send to channel" check
+    /// is off in edit mode: it only applies to a new reply.
     fn refresh_composer_tool_sensitivity(&self, target: ComposerTarget) {
         let imp = self.imp();
-        let (toggle, emoji, mention, slash) = match target {
+        let (toggle, emoji, mention) = match target {
             ComposerTarget::Message => (
                 imp.message_format_toggle.get(),
                 imp.message_emoji_button.get(),
                 imp.message_mention_button.get(),
-                imp.message_slash_button.get(),
             ),
             ComposerTarget::Thread => (
                 imp.thread_format_toggle.get(),
                 imp.thread_emoji_button.get(),
                 imp.thread_mention_button.get(),
-                imp.thread_slash_button.get(),
             ),
         };
         let text_view = self.composer_text_view(target);
         let idle = text_view.is_editable();
         let editing = self.message_edit_target() == Some(target);
-        let empty = text_view.buffer().char_count() == 0;
         toggle.set_sensitive(idle);
         emoji.set_sensitive(idle);
         mention.set_sensitive(idle);
-        slash.set_sensitive(idle && !editing && empty);
+        if target == ComposerTarget::Thread {
+            imp.thread_broadcast_check.set_sensitive(idle && !editing);
+        }
     }
 
     fn refresh_composer_placeholders(&self) {
@@ -8551,6 +8530,9 @@ impl ConduitWindow {
                         ComposerTarget::Message
                     };
                     self.set_composer_submission_sensitive(target, true);
+                    if target == ComposerTarget::Thread {
+                        self.imp().thread_broadcast_check.set_active(false);
+                    }
                     self.set_status("Message sent");
                 }
                 self.animate_sent_message_completion(
@@ -8657,6 +8639,9 @@ impl ConduitWindow {
                             ComposerTarget::Message
                         };
                         self.set_composer_submission_sensitive(target, true);
+                        if target == ComposerTarget::Thread {
+                            self.imp().thread_broadcast_check.set_active(false);
+                        }
                         let upload_progress = self.composer_upload_progress(target);
                         upload_progress.set_visible(false);
                         upload_progress.set_fraction(0.0);
@@ -9607,12 +9592,15 @@ impl ConduitWindow {
             if !self.remember_submitted_draft(&channel_id, thread_ts.as_deref(), &submitted) {
                 return;
             }
+            let reply_broadcast =
+                target == ComposerTarget::Thread && self.imp().thread_broadcast_check.is_active();
             if !self.send_command(RuntimeCommand::PostMessage {
                 channel_id,
                 text: payload.fallback_text,
                 blocks_json: Some(payload.blocks_json),
                 attachments_json: None,
                 thread_ts,
+                reply_broadcast,
             }) {
                 return;
             }
@@ -9647,6 +9635,8 @@ impl ConduitWindow {
             thread_ts,
             attachments,
             blocks_json: payload.map(|payload| payload.blocks_json),
+            reply_broadcast: target == ComposerTarget::Thread
+                && self.imp().thread_broadcast_check.is_active(),
         }) {
             return;
         }
@@ -9871,6 +9861,9 @@ impl ConduitWindow {
         if self.visible_channel_id().as_deref() != Some(channel_id) {
             let title = self.conversation_title(channel_id);
             self.select_conversation(channel_id, &title);
+        }
+        if self.selected_thread_ts().as_deref() != Some(ts) {
+            self.imp().thread_broadcast_check.set_active(false);
         }
         let outcome = self
             .imp()
@@ -10466,6 +10459,7 @@ impl ConduitWindow {
                     blocks_json: None,
                     attachments_json,
                     thread_ts: None,
+                    reply_broadcast: false,
                 });
                 if admitted {
                     window.set_status("Forwarding message");

@@ -6191,6 +6191,7 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
             blocks_json,
             attachments_json,
             thread_ts,
+            reply_broadcast,
         } => {
             let api = require_slack(context.slack)?;
             let mut message = api
@@ -6200,6 +6201,7 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                     blocks_json.as_deref(),
                     attachments_json.as_deref(),
                     thread_ts.as_deref(),
+                    reply_broadcast,
                 )
                 .await?;
             if message.user.is_none() {
@@ -6467,6 +6469,7 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
             thread_ts,
             attachments,
             blocks_json,
+            reply_broadcast,
         } => {
             let api = require_slack(context.slack)?;
             context
@@ -6496,6 +6499,19 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                 .await;
             let files = upload?;
             remove_completed_upload_files(&attachments);
+            // The files are posted at this point, so a failed broadcast is
+            // reported on the completed upload instead of failing it.
+            let broadcast_error = match (
+                reply_broadcast,
+                thread_ts.as_deref(),
+                files.first().and_then(|file| file.id.as_deref()),
+            ) {
+                (true, Some(thread_ts), Some(file_id)) => api
+                    .broadcast_file_reply(&channel_id, thread_ts, file_id, blocks_json.as_deref())
+                    .await
+                    .err(),
+                _ => None,
+            };
             let label = if files.len() == 1 {
                 let mut files = files;
                 let file = files.remove(0);
@@ -6505,6 +6521,10 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                     .unwrap_or_else(|| "file".to_string())
             } else {
                 format!("{} files", files.len())
+            };
+            let label = match broadcast_error {
+                Some(error) => format!("{label}, but not sent to channel: {error}"),
+                None => label,
             };
             context
                 .events

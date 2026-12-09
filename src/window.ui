@@ -956,16 +956,6 @@
                                               </object>
                                             </child>
                                             <child>
-                                              <object class="GtkButton" id="message_slash_button">
-                                                <property name="label">/</property>
-                                                <property name="tooltip-text" translatable="yes">Slash Command</property>
-                                                <style>
-                                                  <class name="flat"/>
-                                                  <class name="composer-action"/>
-                                                </style>
-                                              </object>
-                                            </child>
-                                            <child>
                                               <object class="GtkButton" id="send_button">
                                                 <property name="hexpand">True</property>
                                                 <property name="halign">end</property>
@@ -1161,13 +1151,18 @@
                                               </object>
                                             </child>
                                             <child>
-                                              <object class="GtkButton" id="thread_slash_button">
-                                                <property name="label">/</property>
-                                                <property name="tooltip-text" translatable="yes">Slash Command</property>
-                                                <style>
-                                                  <class name="flat"/>
-                                                  <class name="composer-action"/>
-                                                </style>
+                                              <object class="GtkCheckButton" id="thread_broadcast_check">
+                                                <property name="tooltip-text" translatable="yes">Also send this reply to the conversation</property>
+                                                <property name="margin-start">4</property>
+                                                <property name="child">
+                                                  <object class="GtkLabel">
+                                                    <property name="label" translatable="yes">Also send to channel</property>
+                                                    <property name="ellipsize">end</property>
+                                                    <style>
+                                                      <class name="caption"/>
+                                                    </style>
+                                                  </object>
+                                                </property>
                                               </object>
                                             </child>
                                             <child>

@@ -161,6 +161,8 @@ pub enum RuntimeCommand {
         blocks_json: Option<String>,
         attachments_json: Option<String>,
         thread_ts: Option<String>,
+        /// "Also send to channel": only meaningful with `thread_ts`.
+        reply_broadcast: bool,
     },
     ExecuteSlashCommand {
         channel_id: String,
@@ -214,6 +216,8 @@ pub enum RuntimeCommand {
         thread_ts: Option<String>,
         attachments: Vec<UploadAttachment>,
         blocks_json: Option<String>,
+        /// "Also send to channel": only meaningful with `thread_ts`.
+        reply_broadcast: bool,
     },
     Huddle(HuddleCommand),
 }

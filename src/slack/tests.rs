@@ -1284,6 +1284,7 @@ fn rich_message_post_keeps_accessible_fallback_and_blocks() {
         Some(r#"[{"type":"rich_text"}]"#),
         None,
         Some("1710000000.000100"),
+        false,
         "client-message-id",
     );
 
@@ -1292,6 +1293,18 @@ fn rich_message_post_keeps_accessible_fallback_and_blocks() {
     assert!(params.contains(&("blocks", r#"[{"type":"rich_text"}]"#.to_string())));
     assert!(params.contains(&("thread_ts", "1710000000.000100".to_string())));
     assert!(params.contains(&("client_msg_id", "client-message-id".to_string())));
+    assert!(!params.iter().any(|(key, _)| *key == "reply_broadcast"));
+}
+
+#[test]
+fn reply_broadcast_is_sent_only_with_a_thread() {
+    let broadcast =
+        |thread_ts| post_message_params("C123", "Hi", None, None, thread_ts, true, "id");
+
+    assert!(broadcast(Some("1710000000.000100")).contains(&("reply_broadcast", "true".to_string())));
+    assert!(!broadcast(None)
+        .iter()
+        .any(|(key, _)| *key == "reply_broadcast"));
 }
 
 #[test]
@@ -1394,7 +1407,7 @@ fn rich_message_post_restores_submitted_blocks_when_response_omits_them() {
 
     let message = tokio::runtime::Runtime::new()
         .expect("test runtime should start")
-        .block_on(api.post_message("C123", "Hello", Some(blocks), None, None))
+        .block_on(api.post_message("C123", "Hello", Some(blocks), None, None, false))
         .expect("message should post");
 
     assert!(matches!(
@@ -1438,7 +1451,7 @@ fn rich_message_post_sends_attachments_and_restores_omitted_attachments() {
 
     let message = tokio::runtime::Runtime::new()
         .expect("test runtime should start")
-        .block_on(api.post_message("C123", "Forwarded", None, Some(attachments), None))
+        .block_on(api.post_message("C123", "Forwarded", None, Some(attachments), None, false))
         .expect("message should post");
 
     assert!(message.attachments.is_some());
@@ -2311,4 +2324,87 @@ fn discovery_paging_doubles_after_rate_limits_up_to_the_maximum() {
     );
     // Tier 2 allows about 20 requests a minute.
     assert!(DISCOVERY_PAGE_INTERVAL >= Duration::from_secs(3));
+}
+
+#[test]
+fn shared_reply_ts_picks_newest_share_in_the_thread() {
+    let file = json!({
+        "shares": {
+            "public": {
+                "C123": [
+                    { "ts": "5.0", "thread_ts": "1.0" },
+                    { "ts": "7.0", "thread_ts": "1.0" },
+                    { "ts": "9.0", "thread_ts": "2.0" },
+                    { "ts": "8.0" }
+                ],
+                "C999": [{ "ts": "9.5", "thread_ts": "1.0" }]
+            }
+        }
+    });
+    let private = json!({
+        "shares": { "private": { "G1": [{ "ts": "3.0", "thread_ts": "1.0" }] } }
+    });
+
+    assert_eq!(
+        shared_reply_ts(&file, "C123", "1.0").as_deref(),
+        Some("7.0")
+    );
+    assert_eq!(
+        shared_reply_ts(&private, "G1", "1.0").as_deref(),
+        Some("3.0")
+    );
+    assert_eq!(shared_reply_ts(&file, "C123", "3.0"), None);
+    assert_eq!(shared_reply_ts(&json!({}), "C123", "1.0"), None);
+}
+
+#[test]
+fn file_reply_broadcast_waits_for_the_share_then_updates_it() {
+    let server = Server::http("127.0.0.1:0").expect("mock Slack server should start");
+    let server_base = format!("http://{}", server.server_addr());
+    let received = thread::spawn(move || {
+        let mut observations = Vec::new();
+        for index in 0..3 {
+            let mut request = server.recv().expect("mock Slack request should arrive");
+            let path = request.url().to_string();
+            let mut body = String::new();
+            request
+                .as_reader()
+                .read_to_string(&mut body)
+                .expect("mock Slack request body should be readable");
+            let response = match (path.as_str(), index) {
+                // Slack shares a completed upload asynchronously.
+                ("/api/files.info", 0) => r#"{"ok":true,"file":{"id":"F1","shares":{}}}"#,
+                ("/api/files.info", _) => {
+                    r#"{"ok":true,"file":{"id":"F1","shares":{"public":{"C123":[{"ts":"2.0","thread_ts":"1.0"}]}}}}"#
+                }
+                ("/api/chat.update", _) => r#"{"ok":true}"#,
+                _ => panic!("unexpected mock Slack path {path}"),
+            };
+            request
+                .respond(
+                    Response::from_string(response).with_header(
+                        Header::from_bytes("Content-Type", "application/json")
+                            .expect("content type header should be valid"),
+                    ),
+                )
+                .expect("mock Slack response should be sent");
+            observations.push((path, body));
+        }
+        observations
+    });
+
+    let mut api = SlackApi::new(user_test_token());
+    api.api_base_url = format!("{server_base}/api");
+    tokio::runtime::Runtime::new()
+        .expect("test runtime should start")
+        .block_on(api.broadcast_file_reply("C123", "1.0", "F1", None))
+        .expect("broadcast should complete");
+
+    let observations = received.join().expect("mock Slack server should finish");
+    let (path, body) = observations.last().expect("update should be observed");
+    assert_eq!(path, "/api/chat.update");
+    assert!(body.contains("channel=C123"));
+    assert!(body.contains("ts=2.0"));
+    assert!(body.contains("reply_broadcast=true"));
+    assert!(!body.contains("blocks="));
 }

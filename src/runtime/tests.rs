@@ -4168,6 +4168,7 @@ fn runtime_trace_fields_include_identity_and_context_but_not_payloads() {
         blocks_json: Some("do not trace these blocks".to_string()),
         attachments_json: None,
         thread_ts: None,
+        reply_broadcast: false,
     };
 
     let fields = RuntimeTraceFields::for_command(identity, &command);
@@ -4596,6 +4597,7 @@ fn mutations_are_session_tracked_without_same_context_supersession() {
             blocks_json: None,
             attachments_json: None,
             thread_ts: None,
+            reply_broadcast: false,
         };
         let first = TrackedRequest::for_command(
             RuntimeIdentity {
@@ -4649,6 +4651,7 @@ fn only_read_commands_supersede_previous_requests() {
             remove_after_upload: false,
         }],
         blocks_json: None,
+        reply_broadcast: false,
     }
     .supersedes_previous());
 }
@@ -8006,6 +8009,7 @@ fn runtime_command_fixtures() -> Vec<RuntimeCommand> {
             blocks_json: Some("blocks-canary".to_string()),
             attachments_json: None,
             thread_ts: None,
+            reply_broadcast: false,
         },
         RuntimeCommand::ExecuteSlashCommand {
             channel_id: "C1".to_string(),
@@ -8063,6 +8067,7 @@ fn runtime_command_fixtures() -> Vec<RuntimeCommand> {
                 remove_after_upload: false,
             }],
             blocks_json: Some("upload-blocks-canary".to_string()),
+            reply_broadcast: false,
         },
         RuntimeCommand::Huddle(HuddleCommand::SetMuted(true)),
     ]
@@ -8311,6 +8316,7 @@ fn runtime_command_descriptor_owns_scheduling_policy() {
             remove_after_upload: false,
         }],
         blocks_json: None,
+        reply_broadcast: false,
     }
     .descriptor();
     assert_eq!(upload.lane, RuntimeTaskLane::Upload);
