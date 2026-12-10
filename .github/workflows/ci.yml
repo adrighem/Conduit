@@ -86,6 +86,7 @@ jobs:
         run: |
           python3 tests/test_system_dependencies.py
           python3 tests/test_release_automation.py
+          python3 tests/test_metainfo_releases.py
 
       - name: Lint GitHub Actions workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12

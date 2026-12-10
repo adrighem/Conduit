@@ -7,6 +7,8 @@ Conduit uses Release Please to turn conventional commits on `main` into reviewed
 1. Merge changes using conventional commit titles such as `fix: ...`, `feat: ...`, or a breaking `feat!: ...`.
 2. Review the automated `chore(main): release ...` pull request, including `CHANGELOG.md` and the synchronized Cargo, Meson, and AppStream versions.
 3. Merge that pull request when the release is ready.
+
+Release Please keeps a single `<release>` entry in `data/eu.vanadrighem.conduit.metainfo.xml.in`. The build (`data/metainfo_releases.py`) replaces it with the full AppStream release history, one entry per `CHANGELOG.md` version with its changes as release notes, so software centers such as Flathub and GNOME Software show every release. The build fails when the template version and the newest changelog version differ.
 4. Wait for the Release workflow to build and install-validate all three package formats. It attaches the packages and `SHA256SUMS`, then changes the GitHub Release from draft to published.
 
 The first run creates `v0.1.0`. Thereafter fixes increment the patch version, features increment the minor version, and breaking changes increment the major version. Tags use `v<version>` without a component prefix.

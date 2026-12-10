@@ -20,8 +20,21 @@ if desktop_utils.found()
   test('Validate desktop file', desktop_utils, args: [desktop_file])
 endif
 
+# Release Please keeps one <release> entry in the template; the build fills in
+# the full release history from the changelog.
+appstream_in = custom_target(
+  'metainfo-release-history',
+    input: [
+      'eu.vanadrighem.conduit.metainfo.xml.in',
+      '../CHANGELOG.md',
+      'metainfo_releases.py',
+    ],
+   output: 'eu.vanadrighem.conduit.metainfo.xml.in',
+  command: [find_program('python3'), '@INPUT2@', '@INPUT0@', '@INPUT1@', '@OUTPUT@'],
+)
+
 appstream_file = i18n.merge_file(
-        input: 'eu.vanadrighem.conduit.metainfo.xml.in',
+        input: appstream_in,
        output: 'eu.vanadrighem.conduit.metainfo.xml',
        po_dir: '../po',
       install: true,

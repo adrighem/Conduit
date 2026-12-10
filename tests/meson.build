@@ -66,6 +66,13 @@ test(
 )
 
 test(
+  'Metainfo release history',
+  python,
+  args: [files('test_metainfo_releases.py'), meson.project_source_root()],
+  suite: 'metadata',
+)
+
+test(
   'Branding assets',
   gi_python,
   args: [
