@@ -89,4 +89,9 @@ This file tracks all major tracks for the project. Each track has its own detail
 ## [x] Track: Bi-directional Read State Sync
 *Link: [./conductor/tracks/read_state_sync_20261007/](./conductor/tracks/read_state_sync_20261007/)*
 
+---
+
+## [ ] Track: Canvas pane for Slack Canvas references
+*Link: [./conductor/tracks/canvas_pane_20261124/](./conductor/tracks/canvas_pane_20261124/)*
+
 

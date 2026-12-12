@@ -575,3 +575,14 @@
 - Not measured: the gains are estimates. Compare `cargo run -- --debug` `scope="performance"` lines on the old and new builds.
 - GitHub status: 0 unread inbox notifications, 5 open issues (ISSUE:47 to ISSUE:51), PR:45 (release 0.10.0) open and not reviewed, main CI green.
 - Housekeeping: agent worktrees and branches, two stashes and scratch files removed; the WIP stash became `wip/non-topic15` and was then deleted after the issue was written (its commit was `5e1875e`).
+
+## 2026-12-10 Maintainer Pass
+
+- Scope: release 0.10.0, AppStream release history, thread reply broadcast.
+- Shipped: "Also send to channel" for thread replies, text and files (`5bb0f57`); slash command toolbar button removed. Graphical test harness pins the GTK input method, since a host IBus module segfaulted the suite under Xvfb (`5916187`).
+- Fixed: the metainfo kept only the newest `<release>` entry. The build now fills the history from `CHANGELOG.md` (`45726b5`, `data/metainfo_releases.py`), needed for the planned Flathub submission.
+- Approved: new files `data/metainfo_releases.py` and `tests/test_metainfo_releases.py`.
+- PR:45 (squash merged as `0e26b95`): reviewed twice, only version bumps and changelog in the 6 expected files. Release workflow built and install-validated deb (Debian 13, Ubuntu 26.04), rpm (Fedora 44) and flatpak, then published v0.10.0.
+- Not verified: `chat.update` broadcast of a file-only reply against live Slack, beyond the maintainer's own test.
+- Tooling gap: the maintainer skill has no `scripts/triage.ts` or `references/`, so this pass used `gh` and `gh-helper` directly and wrote no triage report.
+- GitHub status: 0 unread inbox notifications, 0 open issues, 0 open PRs, 0 Dependabot and code scanning alerts, main CI green.
