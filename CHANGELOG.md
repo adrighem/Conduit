@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/adrighem/Conduit/compare/v0.10.0...v0.11.0) (2026-12-12)
+
+
+### Features
+
+* **conductor:** add canvas pane track and implementation plan ([affd06f](https://github.com/adrighem/Conduit/commit/affd06f3c690ef8b33f0e901cd2c55f3594f372f))
+
 ## [0.10.0](https://github.com/adrighem/Conduit/compare/v0.9.0...v0.10.0) (2026-12-10)
 
 
