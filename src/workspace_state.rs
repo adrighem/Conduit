@@ -167,6 +167,9 @@ pub(crate) enum ChannelLookupOutcome {
     Resolved,
     /// Slack said the channel is unknown or off limits; never asked again.
     Permanent,
+    /// Slack hides the conversation from this user (a private channel or
+    /// someone else's DM); never asked again.
+    NoAccess,
     /// Network, 5xx or rate limit: retried once, then given up for the session.
     Transient,
 }
@@ -179,8 +182,8 @@ pub(crate) struct ChannelLookupFinish {
     pub(crate) retry_after: Option<Duration>,
 }
 
-/// Resolves `<#C...>` mention names that neither the member channels nor the
-/// discovered ones know: each id is asked once, at most
+/// Resolves the `<#C...>` mentions and quoted-message sources that neither the
+/// member channels nor the discovered ones know: each id is asked once, at most
 /// `CHANNEL_LOOKUP_CONCURRENCY` at a time. Permanent failures are remembered
 /// for the session; transient ones get a single delayed retry.
 #[derive(Debug, Default)]
@@ -188,6 +191,9 @@ pub(crate) struct ChannelNameLookups {
     in_flight: HashSet<String>,
     queued: VecDeque<String>,
     unresolved: HashSet<String>,
+    /// The part of `unresolved` the user has no access to, shared with render
+    /// contexts.
+    inaccessible: Arc<HashSet<String>>,
     retry_pending: HashSet<String>,
     retried: HashSet<String>,
 }
@@ -220,6 +226,12 @@ impl ChannelNameLookups {
             ChannelLookupOutcome::Permanent => {
                 self.unresolved.insert(id.to_string());
             }
+            ChannelLookupOutcome::NoAccess => {
+                self.unresolved.insert(id.to_string());
+                if !self.inaccessible.contains(id) {
+                    Arc::make_mut(&mut self.inaccessible).insert(id.to_string());
+                }
+            }
             ChannelLookupOutcome::Transient => {
                 if self.retried.insert(id.to_string()) {
                     self.retry_pending.insert(id.to_string());
@@ -233,6 +245,11 @@ impl ChannelNameLookups {
             next: self.next_to_send(),
             retry_after,
         }
+    }
+
+    /// Conversations Slack said the user cannot see.
+    pub(crate) fn inaccessible(&self) -> Arc<HashSet<String>> {
+        self.inaccessible.clone()
     }
 
     /// Queues the delayed retry and returns the ids that may be sent now.
@@ -4626,6 +4643,22 @@ mod tests {
 
         lookups.reset();
         assert_eq!(lookups.request(["C1".to_string()]), ["C1"]);
+    }
+
+    #[test]
+    fn only_no_access_answers_mark_a_conversation_inaccessible() {
+        let mut lookups = ChannelNameLookups::default();
+        lookups.request(["C1".to_string(), "C2".to_string()]);
+        lookups.finish("C1", ChannelLookupOutcome::NoAccess);
+        lookups.finish("C2", ChannelLookupOutcome::Permanent);
+
+        assert_eq!(*lookups.inaccessible(), HashSet::from(["C1".to_string()]));
+        assert!(lookups
+            .request(["C1".to_string(), "C2".to_string()])
+            .is_empty());
+
+        lookups.reset();
+        assert!(lookups.inaccessible().is_empty());
     }
 
     #[test]

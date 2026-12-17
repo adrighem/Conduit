@@ -356,3 +356,31 @@ fn context_delta_rebuilds_everything_for_shared_catalogs() {
     };
     assert!(current.delta_from(&previous).all);
 }
+
+#[test]
+fn perf_guard_lost_access_reaches_only_rows_quoting_that_conversation() {
+    let previous = MessageRenderContext::default();
+    let current = MessageRenderContext {
+        inaccessible_conversation_ids: Arc::new(HashSet::from(["C9".to_string()])),
+        ..MessageRenderContext::default()
+    };
+    let quoting = |channel_id: &str| {
+        let mut message: crate::models::SlackMessage = serde_json::from_value(serde_json::json!({
+            "ts": "1.0",
+            "attachments": [{
+                "is_share": true,
+                "channel_id": channel_id,
+                "ts": "0.5",
+                "text": "quoted"
+            }]
+        }))
+        .expect("message deserializes");
+        message.refresh_canonical_content();
+        message
+    };
+
+    let delta = current.delta_from(&previous);
+    assert!(!delta.all && !delta.is_empty());
+    assert!(delta.affects(&quoting("C9"), &HashMap::new()));
+    assert!(!delta.affects(&quoting("C8"), &HashMap::new()));
+}

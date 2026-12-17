@@ -823,14 +823,22 @@ fn authentication_failure(
     }
 }
 
-/// Outcome of an on-demand `conversations.info` for a mention name.
+/// Outcome of an on-demand `conversations.info` for a mention or quote.
 #[derive(Debug)]
 pub enum ChannelInfoResult {
     Found(Box<SlackConversation>),
-    /// Slack answered that the channel is unknown or off limits.
+    /// Slack hides the conversation: private and the user is not in it.
+    NoAccess,
+    /// Slack gave another lasting error, such as a missing scope.
     Unavailable,
     /// The request failed for a reason that may pass (network, 5xx, 429).
     Failed,
+}
+
+impl ChannelInfoResult {
+    pub(crate) fn is_direct_message(&self) -> bool {
+        matches!(self, Self::Found(conversation) if conversation.is_direct_message())
+    }
 }
 
 #[derive(Debug)]
@@ -5302,16 +5310,23 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                         "runtime",
                         &format!("ChannelInfoLoadFailed channel_id={channel_id} error={error:#}"),
                     );
-                    if channel_info_error_is_permanent(&error) {
+                    if channel_info_error_is_no_access(&error) {
+                        ChannelInfoResult::NoAccess
+                    } else if channel_info_error_is_permanent(&error) {
                         ChannelInfoResult::Unavailable
                     } else {
                         ChannelInfoResult::Failed
                     }
                 }
             };
-            if let (ChannelInfoResult::Found(conversation), Some(store)) =
-                (&result, context.workspace_store.as_ref())
-            {
+            // Direct messages are not channels to discover or join.
+            if let (ChannelInfoResult::Found(conversation), Some(store)) = (
+                &result,
+                context
+                    .workspace_store
+                    .as_ref()
+                    .filter(|_| !result.is_direct_message()),
+            ) {
                 if let Err(error) = store
                     .upsert_discovered_channels(vec![(**conversation).clone()])
                     .await
@@ -8390,6 +8405,17 @@ async fn list_user_groups(
             .await?;
     }
     Ok(groups)
+}
+
+/// Whether a failed `conversations.info` means the user cannot see the
+/// conversation. Slack answers `channel_not_found` for private ones rather
+/// than revealing that they exist.
+fn channel_info_error_is_no_access(error: &SlackError) -> bool {
+    matches!(
+        error,
+        SlackError::Api { code, .. }
+            if matches!(code.as_str(), "channel_not_found" | "not_in_channel")
+    )
 }
 
 /// Whether a failed `conversations.info` is a lasting answer from Slack (no

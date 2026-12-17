@@ -63,6 +63,7 @@ pub(crate) fn test_context() -> MessageRenderContext {
         bot_user_ids: Arc::default(),
         conversation_titles: Arc::default(),
         private_conversation_ids: Arc::default(),
+        inaccessible_conversation_ids: Arc::default(),
         user_statuses: Arc::default(),
         user_group_names: Arc::default(),
         user_group_members: Arc::default(),

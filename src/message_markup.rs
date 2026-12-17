@@ -36,6 +36,9 @@ pub struct MessageRenderContext {
     pub bot_user_ids: Arc<HashSet<String>>,
     pub conversation_titles: Arc<HashMap<String, String>>,
     pub private_conversation_ids: Arc<HashSet<String>>,
+    /// Conversations Slack said the user cannot see; quotes from them read
+    /// "From a private conversation" and carry no link.
+    pub inaccessible_conversation_ids: Arc<HashSet<String>>,
     pub user_statuses: Arc<HashMap<String, SlackUserStatus>>,
     pub user_group_names: Arc<HashMap<String, String>>,
     pub user_group_members: Arc<HashMap<String, Vec<String>>>,
@@ -62,6 +65,8 @@ pub(crate) struct ContextDelta {
     /// Something any row may show changed (channel or group names, emoji...).
     pub(crate) all: bool,
     pub(crate) user_ids: HashSet<String>,
+    /// Conversations whose quotes gained or lost access.
+    pub(crate) quote_channel_ids: HashSet<String>,
     pub(crate) image_keys: HashSet<String>,
     pub(crate) message_ts: HashSet<String>,
 }
@@ -70,6 +75,7 @@ impl ContextDelta {
     pub(crate) fn is_empty(&self) -> bool {
         !self.all
             && self.user_ids.is_empty()
+            && self.quote_channel_ids.is_empty()
             && self.image_keys.is_empty()
             && self.message_ts.is_empty()
     }
@@ -87,6 +93,14 @@ impl ContextDelta {
                 .iter()
                 .chain(message.reply_users.iter().flatten())
                 .any(|user_id| self.user_ids.contains(user_id)))
+        {
+            return true;
+        }
+        if !self.quote_channel_ids.is_empty()
+            && message
+                .document
+                .quote_channel_ids()
+                .any(|channel_id| self.quote_channel_ids.contains(channel_id))
         {
             return true;
         }
@@ -127,6 +141,7 @@ impl MessageRenderContext {
             bot_user_ids,
             conversation_titles,
             private_conversation_ids,
+            inaccessible_conversation_ids,
             user_statuses,
             user_group_names,
             user_group_members,
@@ -172,6 +187,13 @@ impl MessageRenderContext {
             delta
                 .user_ids
                 .extend(changed_keys(user_statuses, &previous.user_statuses));
+        }
+        if inaccessible_conversation_ids != &previous.inaccessible_conversation_ids {
+            delta.quote_channel_ids.extend(
+                inaccessible_conversation_ids
+                    .symmetric_difference(&previous.inaccessible_conversation_ids)
+                    .cloned(),
+            );
         }
         if bot_user_ids != &previous.bot_user_ids {
             delta.user_ids.extend(

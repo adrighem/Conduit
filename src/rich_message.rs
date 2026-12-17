@@ -431,6 +431,14 @@ impl MessageDocument {
         })
     }
 
+    /// Source conversations of the top-level quotes in this document.
+    pub(crate) fn quote_channel_ids(&self) -> impl Iterator<Item = &str> {
+        self.nodes.iter().filter_map(|node| match node {
+            MessageNode::Quote(quote) => quote.channel_id.as_deref(),
+            _ => None,
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
