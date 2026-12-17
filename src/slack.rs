@@ -2076,11 +2076,11 @@ impl SlackApi {
             let response = response
                 .error_for_status()
                 .with_context(|| format!("Slack method {method} returned an HTTP error"))?
-                .json::<T>()
+                .bytes()
                 .await
-                .with_context(|| format!("failed to parse Slack method {method} response"))?;
+                .with_context(|| format!("failed to read Slack method {method} response"))?;
 
-            return response.into_result(method);
+            return parse_slack_response(method, &response);
         }
     }
 
@@ -2146,11 +2146,11 @@ impl SlackApi {
         let response = response
             .error_for_status()
             .with_context(|| format!("Slack method {method} returned an HTTP error"))?
-            .json::<T>()
+            .bytes()
             .await
-            .with_context(|| format!("failed to parse Slack method {method} response"))?;
+            .with_context(|| format!("failed to read Slack method {method} response"))?;
 
-        response.into_result(method)
+        parse_slack_response(method, &response)
     }
 
     fn ensure_browser_session_credentials(&self) -> Result<()> {
@@ -3079,6 +3079,34 @@ macro_rules! impl_slack_response {
             }
         }
     };
+}
+
+/// The part every Slack answer has, including errors without a payload.
+#[derive(Debug, Deserialize)]
+struct SlackResponseEnvelope {
+    ok: bool,
+    error: Option<String>,
+}
+impl_slack_response!(SlackResponseEnvelope);
+
+/// Parses a Slack answer. An error answer lacks the payload fields `T` may
+/// require, so when `T` does not fit, the envelope decides whether this is
+/// Slack's own error or a malformed response.
+fn parse_slack_response<T>(method: &str, body: &[u8]) -> Result<T>
+where
+    T: for<'de> Deserialize<'de> + SlackResponse,
+{
+    match serde_json::from_slice::<T>(body) {
+        Ok(response) => response.into_result(method),
+        Err(error) => {
+            if let Ok(envelope) = serde_json::from_slice::<SlackResponseEnvelope>(body) {
+                envelope.into_result(method)?;
+            }
+            Err(anyhow::Error::new(error)
+                .context(format!("failed to parse Slack method {method} response"))
+                .into())
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
