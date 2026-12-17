@@ -211,7 +211,8 @@ defensively and falls back to normal Web API refreshes when needed.
   the channel ("Also send to channel" in the thread composer).
 - Sanitized rendering for Slack links and mentions, edited and deleted message
   states, common Block Kit and bot attachments, code blocks, media previews, and
-  custom emoji.
+  custom emoji. Messages forwarded from conversations you cannot open are marked
+  "From a private conversation".
 - Workspace message search with Type (all messages, direct messages, People or
   Channels), From, In and Last 7 days filters (Slack applies all but People and
   Channels, which match names in the local directory), source-message

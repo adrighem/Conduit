@@ -10491,6 +10491,20 @@ fn channel_info_errors_are_permanent_only_for_lasting_slack_answers() {
 }
 
 #[test]
+fn channel_info_no_access_excludes_credential_and_transient_errors() {
+    let api = |code: &str| SlackError::Api {
+        method: "conversations.info".to_string(),
+        code: code.to_string(),
+    };
+    for code in ["channel_not_found", "not_in_channel"] {
+        assert!(channel_info_error_is_no_access(&api(code)), "{code}");
+    }
+    for code in ["missing_scope", "invalid_auth", "internal_error"] {
+        assert!(!channel_info_error_is_no_access(&api(code)), "{code}");
+    }
+}
+
+#[test]
 fn an_expired_sweep_runs_again_and_replaces_the_stored_channels_only_on_completion() {
     discovery_test_runtime().block_on(async {
         let (store, directory) = discovery_test_store("discovery-replace");

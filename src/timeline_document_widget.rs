@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use adw::prelude::*;
+use gettextrs::gettext;
 use gtk::{glib, pango, Box, Button, CssProvider, Grid, Label, Orientation, Separator, Widget};
 
 use crate::message_markup::MessageRenderContext;
@@ -387,13 +388,12 @@ impl<'a> DocumentRenderer<'a> {
             .or(quote.author_name.as_deref())
             .unwrap_or("Unknown");
         let mut header_markup = format!("<b>{}</b>", glib::markup_escape_text(author));
-        if let Some(channel_id) = quote.channel_id.as_deref() {
-            let channel = self
-                .context
-                .conversation_titles
-                .get(channel_id)
-                .map(String::as_str)
-                .unwrap_or(channel_id);
+        let channel_id = quote.channel_id.as_deref();
+        let channel = channel_id.and_then(|id| self.context.conversation_titles.get(id));
+        // A known title wins: the user may have joined since the lookup.
+        let is_inaccessible = channel.is_none()
+            && channel_id.is_some_and(|id| self.context.inaccessible_conversation_ids.contains(id));
+        if let Some(channel) = channel {
             header_markup.push_str(&format!(
                 " <span size=\"small\">in #{}</span>",
                 glib::markup_escape_text(channel.trim_start_matches('#'))
@@ -401,6 +401,14 @@ impl<'a> DocumentRenderer<'a> {
         }
         header.append(&self.link_label(&header_markup));
         card.append(&header);
+        if is_inaccessible {
+            let label = markup_label(&format!(
+                "<span size=\"small\">{}</span>",
+                glib::markup_escape_text(&gettext("From a private conversation"))
+            ));
+            label.add_css_class("dim-label");
+            card.append(&label);
+        }
 
         self.render(&quote.body, &card);
 
@@ -422,7 +430,8 @@ impl<'a> DocumentRenderer<'a> {
             );
         }
 
-        if let Some(footer) = quote.footer.as_deref() {
+        // The footer only links to the source, which would fail to open here.
+        if let Some(footer) = quote.footer.as_deref().filter(|_| !is_inaccessible) {
             let markup = match quote
                 .permalink_url
                 .as_deref()
@@ -849,6 +858,63 @@ mod tests {
                 let regular_control = MessageControl::new("Regular", None);
                 let regular_button = renderer.control_button(&regular_control);
                 assert!(!regular_button.has_css_class("suggested-action"));
+            });
+        }
+
+        #[test]
+        fn quote_from_an_inaccessible_conversation_is_labelled_and_has_no_link() {
+            crate::timeline::tests::run_gtk_test(|| {
+                let quote = MessageNode::Quote(std::boxed::Box::new(MessageQuote {
+                    author_name: Some("Alice".to_string()),
+                    author_icon: None,
+                    author_id: None,
+                    channel_id: Some("C9".to_string()),
+                    message_ts: Some("1710000019.000100".to_string()),
+                    thread_ts: None,
+                    permalink_url: Some("https://x.slack.com/archives/C9/p1".to_string()),
+                    footer: Some("Slack conversation".to_string()),
+                    is_reply: false,
+                    body: vec![MessageNode::Text("secret plans".to_string())],
+                    files: Vec::new(),
+                }));
+                let labels = |context: &MessageRenderContext| {
+                    let sources = MediaSources {
+                        resolve: &|_| None,
+                        is_failed: &|_| false,
+                    };
+                    let root = Box::new(Orientation::Vertical, 4);
+                    DocumentRenderer::new(context, sources, "1710000020.000100", None)
+                        .render(std::slice::from_ref(&quote), &root);
+                    crate::timeline::tests::descendants(root.upcast_ref())
+                        .iter()
+                        .filter_map(|widget| widget.downcast_ref::<Label>())
+                        .map(|label| label.label().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+
+                // Not looked up yet: no raw id, and the link stays.
+                let mut context = MessageRenderContext::default();
+                let pending = labels(&context);
+                assert!(!pending.contains("#C9"), "{pending}");
+                assert!(pending.contains("<a href="), "{pending}");
+                assert!(!pending.contains("From a private"), "{pending}");
+
+                context.inaccessible_conversation_ids =
+                    std::sync::Arc::new(HashSet::from(["C9".to_string()]));
+                let private = labels(&context);
+                assert!(private.contains("From a private conversation"), "{private}");
+                assert!(private.contains("secret plans"), "{private}");
+                assert!(!private.contains("<a href="), "{private}");
+
+                // Joined later: the known title wins.
+                context.conversation_titles = std::sync::Arc::new(std::collections::HashMap::from(
+                    [("C9".to_string(), "#ops".to_string())],
+                ));
+                let joined = labels(&context);
+                assert!(joined.contains("in #ops"), "{joined}");
+                assert!(joined.contains("<a href="), "{joined}");
+                assert!(!joined.contains("From a private"), "{joined}");
             });
         }
 

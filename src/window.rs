@@ -8081,7 +8081,13 @@ impl ConduitWindow {
             }
             RuntimeEventKind::ChannelInfoLoaded { channel_id, result } => {
                 let outcome = match &result {
+                    // Readable, but direct messages stay out of the
+                    // discovered channels, so remember not to ask again.
+                    ChannelInfoResult::Found(_) if result.is_direct_message() => {
+                        ChannelLookupOutcome::Permanent
+                    }
                     ChannelInfoResult::Found(_) => ChannelLookupOutcome::Resolved,
+                    ChannelInfoResult::NoAccess => ChannelLookupOutcome::NoAccess,
                     ChannelInfoResult::Unavailable => ChannelLookupOutcome::Permanent,
                     ChannelInfoResult::Failed => ChannelLookupOutcome::Transient,
                 };
@@ -8098,7 +8104,11 @@ impl ConduitWindow {
                 if let Some(delay) = finish.retry_after {
                     self.schedule_channel_lookup_retry(channel_id, delay);
                 }
-                if let ChannelInfoResult::Found(conversation) = result {
+                if outcome == ChannelLookupOutcome::NoAccess {
+                    self.queue_ui_invalidations(UiInvalidations::MAIN | UiInvalidations::THREAD);
+                }
+                let is_channel = !result.is_direct_message();
+                if let (ChannelInfoResult::Found(conversation), true) = (result, is_channel) {
                     upsert_discovered_channel(
                         Arc::make_mut(&mut self.imp().discovered_channels.borrow_mut()),
                         *conversation,
@@ -15155,12 +15165,16 @@ impl ConduitWindow {
         self.request_channel_names(messages);
     }
 
-    /// Asks Slack for the titles of `<#C...>` mentions of channels that are
-    /// neither joined nor discovered. See `ChannelNameLookups` for the bounds.
+    /// Asks Slack about `<#C...>` mentions and quoted messages whose
+    /// conversation is neither joined nor discovered. See `ChannelNameLookups` for the bounds.
     fn request_channel_names(&self, messages: &[Arc<SlackMessage>]) {
         let ids = messages
             .iter()
-            .flat_map(|m| rendering::extract_channel_ids(m.as_ref()))
+            .flat_map(|m| {
+                let mut ids = rendering::extract_channel_ids(m.as_ref());
+                ids.extend(m.document.quote_channel_ids().map(ToString::to_string));
+                ids
+            })
             .collect::<HashSet<_>>();
         if ids.is_empty() {
             return;
@@ -15487,6 +15501,12 @@ impl ConduitWindow {
             bot_user_ids: imp.workspace.user_directory.bot_user_ids.borrow().clone(),
             conversation_titles: conversation_titles.titles,
             private_conversation_ids: conversation_titles.private_ids,
+            inaccessible_conversation_ids: imp
+                .workspace
+                .user_directory
+                .channel_lookups
+                .borrow()
+                .inaccessible(),
             user_statuses: imp.workspace.user_directory.user_statuses.borrow().clone(),
             user_group_names: imp
                 .workspace
