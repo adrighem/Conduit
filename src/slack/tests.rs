@@ -2408,3 +2408,21 @@ fn file_reply_broadcast_waits_for_the_share_then_updates_it() {
     assert!(body.contains("reply_broadcast=true"));
     assert!(!body.contains("blocks="));
 }
+
+#[test]
+fn error_answers_without_the_payload_keep_their_slack_code() {
+    let error = parse_slack_response::<ConversationJoinResponse>(
+        "conversations.info",
+        br#"{"ok":false,"error":"channel_not_found"}"#,
+    )
+    .expect_err("an error answer is an error");
+    assert!(
+        matches!(&error, SlackError::Api { code, .. } if code == "channel_not_found"),
+        "{error:?}"
+    );
+
+    let malformed =
+        parse_slack_response::<ConversationJoinResponse>("conversations.info", br#"{"ok":true}"#)
+            .expect_err("a success without its payload is malformed");
+    assert!(matches!(malformed, SlackError::Other(_)), "{malformed:?}");
+}
