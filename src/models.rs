@@ -74,12 +74,57 @@ pub struct SlackConversation {
     pub extra: HashMap<String, Value>,
 }
 
+/// One canvas tab of a conversation, derived from Slack's `properties`.
+///
+/// `label` is empty when Slack sent none (and for the `properties.canvas`
+/// fallback); the UI then shows its own localized "Canvas" label, which keeps
+/// this module free of gettext.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct CanvasTab {
+    /// Slack's tab id (`Tab...`); `"canvas"` for the `properties.canvas` fallback.
+    pub tab_id: String,
+    pub label: String,
+    /// File id of the canvas to load with `files.info`.
+    pub file_id: String,
+}
+
 impl SlackConversation {
     pub fn has_huddle_metadata(&self) -> bool {
         self.extra
             .get("properties")
             .and_then(|properties| properties.get("huddles"))
             .is_some_and(|huddles| !huddles.is_null())
+    }
+
+    /// Canvas tabs in Slack's order, derived per call and never persisted.
+    ///
+    /// Walks `properties.tabs`: `canvas` tabs take `data.file_id`,
+    /// `channel_canvas` tabs take `properties.canvas.file_id` and are skipped
+    /// when that canvas is missing or empty. Disabled tabs, other tab types
+    /// and malformed entries are ignored. Without a `properties.tabs` list
+    /// (absent, null or not an array) a non-empty `properties.canvas` becomes
+    /// the only tab.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn canvas_tabs(&self) -> Vec<CanvasTab> {
+        let Some(properties) = self.extra.get("properties") else {
+            return Vec::new();
+        };
+        let channel_canvas = channel_canvas_file_id(properties);
+        match properties.get("tabs").and_then(Value::as_array) {
+            Some(tabs) => tabs
+                .iter()
+                .filter_map(|tab| canvas_tab_from_entry(tab, channel_canvas))
+                .collect(),
+            None => channel_canvas
+                .map(|file_id| CanvasTab {
+                    tab_id: "canvas".to_string(),
+                    label: String::new(),
+                    file_id: file_id.to_string(),
+                })
+                .into_iter()
+                .collect(),
+        }
     }
 
     pub fn is_user_deleted(&self) -> bool {
@@ -326,6 +371,44 @@ impl SlackConversation {
                 .and_then(|properties| properties.get(key))
         })
     }
+}
+
+/// File id of `properties.canvas` unless it is missing, null, empty or
+/// lacks a file id.
+fn channel_canvas_file_id(properties: &Value) -> Option<&str> {
+    let canvas = properties.get("canvas")?;
+    if canvas.get("is_empty").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    non_empty_str(canvas.get("file_id"))
+}
+
+/// One `properties.tabs` entry as a canvas tab, or `None` for disabled tabs,
+/// other tab types and malformed entries.
+fn canvas_tab_from_entry(tab: &Value, channel_canvas: Option<&str>) -> Option<CanvasTab> {
+    if tab.get("is_disabled").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let file_id = match tab.get("type").and_then(Value::as_str)? {
+        "canvas" => non_empty_str(tab.get("data")?.get("file_id"))?,
+        "channel_canvas" => channel_canvas?,
+        _ => return None,
+    };
+    Some(CanvasTab {
+        tab_id: non_empty_str(tab.get("id"))?.to_string(),
+        label: tab
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        file_id: file_id.to_string(),
+    })
+}
+
+fn non_empty_str(value: Option<&Value>) -> Option<&str> {
+    value
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
 }
 
 #[cfg(test)]
@@ -2695,6 +2778,157 @@ mod tests {
 
         assert!(conversation.is_muted_conversation());
         assert!(conversation.is_external_conversation());
+    }
+
+    #[test]
+    fn canvas_tabs_follow_slack_order_and_labels() {
+        let conversation: SlackConversation = serde_json::from_value(serde_json::json!({
+            "id": "C1",
+            "properties": {
+                "canvas": {"file_id": "FCHAN", "is_empty": false},
+                "tabs": [
+                    {"id": "Tab1", "type": "files", "label": ""},
+                    {"id": "Tab2", "type": "channel_canvas", "label": "Canvas"},
+                    {"id": "Tab3", "type": "canvas", "label": "Plan",
+                     "data": {"file_id": "FPLAN", "shared_ts": "1"}},
+                    {"id": "Tab4", "type": "bookmarks", "label": "Bookmarks"},
+                    {"id": "Tab5", "type": "folder"},
+                    {"id": "Tab6", "type": "workflows"},
+                    {"id": "Tab7", "type": "mystery"}
+                ]
+            }
+        }))
+        .expect("failed to parse conversation");
+
+        assert_eq!(
+            conversation.canvas_tabs(),
+            vec![
+                CanvasTab {
+                    tab_id: "Tab2".to_string(),
+                    label: "Canvas".to_string(),
+                    file_id: "FCHAN".to_string(),
+                },
+                CanvasTab {
+                    tab_id: "Tab3".to_string(),
+                    label: "Plan".to_string(),
+                    file_id: "FPLAN".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn canvas_tabs_skip_empty_missing_and_disabled_canvases() {
+        let tabs_for = |properties: serde_json::Value| {
+            let conversation: SlackConversation = serde_json::from_value(serde_json::json!({
+                "id": "C1",
+                "properties": properties
+            }))
+            .expect("failed to parse conversation");
+            conversation.canvas_tabs()
+        };
+        let channel_tab = serde_json::json!({"id": "T1", "type": "channel_canvas", "label": "C"});
+
+        assert!(tabs_for(serde_json::json!({
+            "canvas": {"file_id": "F1", "is_empty": true},
+            "tabs": [channel_tab]
+        }))
+        .is_empty());
+        assert!(tabs_for(serde_json::json!({"tabs": [channel_tab]})).is_empty());
+        assert!(tabs_for(serde_json::json!({"canvas": null, "tabs": [channel_tab]})).is_empty());
+        assert!(tabs_for(serde_json::json!({
+            "canvas": {"file_id": "F1", "is_empty": false},
+            "tabs": [{"id": "T1", "type": "channel_canvas", "is_disabled": true}]
+        }))
+        .is_empty());
+        assert!(tabs_for(serde_json::json!({
+            "tabs": [{"id": "T2", "type": "canvas", "is_disabled": true,
+                      "data": {"file_id": "F2"}}]
+        }))
+        .is_empty());
+    }
+
+    #[test]
+    fn canvas_tabs_fall_back_to_the_channel_canvas_without_a_tab_list() {
+        let conversation_with = |properties: serde_json::Value| -> SlackConversation {
+            serde_json::from_value(serde_json::json!({"id": "C1", "properties": properties}))
+                .expect("failed to parse conversation")
+        };
+
+        let tabs = conversation_with(serde_json::json!({
+            "canvas": {"file_id": "FCHAN", "is_empty": false}
+        }))
+        .canvas_tabs();
+        assert_eq!(
+            tabs,
+            vec![CanvasTab {
+                tab_id: "canvas".to_string(),
+                label: String::new(),
+                file_id: "FCHAN".to_string(),
+            }]
+        );
+        let null_tabs = conversation_with(serde_json::json!({
+            "tabs": null,
+            "canvas": {"file_id": "FCHAN"}
+        }))
+        .canvas_tabs();
+        assert_eq!(null_tabs, tabs_with_file("FCHAN"));
+        assert!(conversation_with(serde_json::json!({
+            "canvas": {"file_id": "FCHAN", "is_empty": true}
+        }))
+        .canvas_tabs()
+        .is_empty());
+        assert!(conversation_with(serde_json::json!({"canvas": null}))
+            .canvas_tabs()
+            .is_empty());
+        // A present tab list is authoritative: no fallback next to it.
+        assert!(conversation_with(serde_json::json!({
+            "tabs": [],
+            "canvas": {"file_id": "FCHAN"}
+        }))
+        .canvas_tabs()
+        .is_empty());
+
+        fn tabs_with_file(file_id: &str) -> Vec<CanvasTab> {
+            vec![CanvasTab {
+                tab_id: "canvas".to_string(),
+                label: String::new(),
+                file_id: file_id.to_string(),
+            }]
+        }
+    }
+
+    #[test]
+    fn canvas_tabs_ignore_malformed_entries() {
+        let conversation: SlackConversation = serde_json::from_value(serde_json::json!({
+            "id": "C1",
+            "properties": {
+                "tabs": [
+                    null,
+                    "canvas",
+                    42,
+                    {"type": "canvas", "id": "T0"},
+                    {"type": "canvas", "id": "T1", "data": null},
+                    {"type": "canvas", "id": "T2", "data": {"file_id": ""}},
+                    {"type": "canvas", "id": "T3", "data": {"file_id": 7}},
+                    {"type": "canvas", "data": {"file_id": "FNOID"}},
+                    {"type": 5, "id": "T4"},
+                    {"id": "T5"},
+                    {"type": "canvas", "id": "T6", "data": {"file_id": "FOK"}}
+                ]
+            }
+        }))
+        .expect("failed to parse conversation");
+
+        assert_eq!(
+            conversation.canvas_tabs(),
+            vec![CanvasTab {
+                tab_id: "T6".to_string(),
+                label: String::new(),
+                file_id: "FOK".to_string(),
+            }]
+        );
+        assert!(SlackConversation::default().canvas_tabs().is_empty());
     }
 
     #[test]

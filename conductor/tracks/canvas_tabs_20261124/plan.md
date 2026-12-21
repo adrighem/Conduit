@@ -9,21 +9,21 @@ No code in later phases starts before this phase is done.
 - [x] Task: Record findings in `spec.md` (Wire Format) and adjust Phases 1-4
   - Content is downloadable with the session cookie as Quip HTML: the read-only render path holds
 - [x] Task: Second probe on a richer sample: `files.list types=canvas` scan, 50 canvases; all block and inline types now known (spec Wire Format)
-- [ ] Task: Build synthetic test fixtures from the captured structure (no real canvas text, ids or names)
+- [x] Task: Build synthetic test fixtures from the captured structure (no real canvas text, ids or names)
 
 ## Phase 1: Model and Conversion
 
-- [ ] Task: `CanvasTab { tab_id, label, file_id }` and `SlackConversation::canvas_tabs()` in `src/models.rs`
+- [x] Task: `CanvasTab { tab_id, label, file_id }` and `SlackConversation::canvas_tabs()` in `src/models.rs`
   - Parses `properties.tabs` (`canvas` via `data.file_id`, `channel_canvas` via `properties.canvas.file_id`), falls back to `properties.canvas`, skips `is_empty: true` and `is_disabled: true`
-- [ ] Task: Unit tests next to `conversation_state_helpers_use_extra_slack_properties` in `src/models.rs`
+- [x] Task: Unit tests next to `conversation_state_helpers_use_extra_slack_properties` in `src/models.rs`
   - Tabs order and labels, fallback, empty canvas skipped, null and malformed entries ignored, non-canvas tabs ignored
-- [ ] Task: `src/canvas/document.rs`: `CanvasDocument` / `CanvasNode` (headings h1-h3, paragraphs, inline runs, links, entity text, bullet/numbered/check lists with nesting, quotes, code blocks, dividers, tables, images, embedded chips). Not `Serialize`: never persisted
-- [ ] Task: `src/canvas/convert.rs`: Quip HTML to `CanvasDocument` (pure, no GTK); unknown elements degrade to text content
+- [x] Task: `src/canvas/document.rs`: `CanvasDocument` / `CanvasNode` (headings h1-h3, paragraphs, inline runs, links, entity text, bullet/numbered/check lists with nesting, quotes, code blocks, dividers, tables, images, embedded chips). Not `Serialize`: never persisted
+- [x] Task: `src/canvas/convert.rs`: Quip HTML to `CanvasDocument` (pure, no GTK); unknown elements degrade to text content
   - List nesting from sibling `ul` after the parent `li`; list kind from `data-section-style` (`5` bullet, `6` numbered, `7` check, `li.checked`)
   - `p.prettyprint` runs as code blocks, `blockquote`, `hr`, `table` with `th` header row, `flexbox` columns stacked, `p.embedded-*` as chips
   - `lnk[href]` as links, `control > a` as plain entity text, block (`data-section-style="11"`) and inline `img[src]` through the asset pipeline
   - 0 byte body is an empty canvas
-- [ ] Task: Fixture-driven unit tests plus edge cases (deep nesting, empty canvas, unknown tags, huge tables)
+- [x] Task: Fixture-driven unit tests plus edge cases (deep nesting, empty canvas, unknown tags, huge tables)
 
 ## Phase 2: Runtime Loading
 

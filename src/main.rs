@@ -27,6 +27,7 @@ mod attention_metrics;
 mod attention_settings;
 mod auth;
 mod author_menu;
+mod canvas;
 mod channel_details;
 mod channel_details_dialog;
 mod client_counts;

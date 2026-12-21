@@ -1,0 +1,29 @@
+//! Read-only Slack canvas model and conversion.
+//!
+//! Slack serves a canvas as Quip flavoured HTML. [`convert::convert`] turns
+//! that HTML into a [`CanvasDocument`], a small page model (headings, nested
+//! task lists, tables, images) that a later phase renders with native
+//! widgets. Everything here is pure and GTK free, so it can run on the
+//! runtime worker. Documents are never persisted, hence no serde derives.
+
+// Removed when the canvas view is wired in: nothing outside the tests calls
+// this module yet.
+#![cfg_attr(not(test), allow(dead_code))]
+
+mod convert;
+mod document;
+mod html;
+mod inline;
+
+#[cfg(test)]
+mod html_tests;
+#[cfg(test)]
+mod tests;
+
+#[allow(unused_imports)]
+pub(crate) use convert::convert;
+#[allow(unused_imports)]
+pub(crate) use document::{
+    CanvasDocument, CanvasImage, CanvasInline, CanvasList, CanvasListItem, CanvasNode, CanvasTable,
+    CanvasTableCell, ChipKind, InlineStyle, ListKind,
+};
