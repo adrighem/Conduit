@@ -91,7 +91,7 @@ This file tracks all major tracks for the project. Each track has its own detail
 
 ---
 
-## [ ] Track: Canvas pane for Slack Canvas references
-*Link: [./conductor/tracks/canvas_pane_20261124/](./conductor/tracks/canvas_pane_20261124/)*
+## [ ] Track: Canvas tabs with read-only canvas rendering
+*Link: [./conductor/tracks/canvas_tabs_20261124/](./conductor/tracks/canvas_tabs_20261124/)*
 
 
