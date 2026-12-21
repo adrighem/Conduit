@@ -9,8 +9,12 @@ use super::CanvasDocument;
 
 /// Entries kept at once; the least recently used one makes room.
 pub(crate) const CANVAS_CACHE_CAPACITY: usize = 16;
-/// How long an entry answers loads without asking Slack anything.
-pub(crate) const CANVAS_REVALIDATE_AFTER: Duration = Duration::from_secs(5 * 60);
+/// How long after its last check an entry answers loads without asking Slack
+/// anything. Past it, opening the tab or a poll asks `files.info` and
+/// downloads only when the edit timestamp moved.
+pub(crate) const CANVAS_RECHECK_AFTER: Duration = Duration::from_secs(30);
+/// Most canvas tabs of one strip whose titles are requested.
+pub(crate) const CANVAS_TITLE_BATCH: usize = 12;
 
 /// Source of "now", injected so tests do not sleep.
 pub(crate) type CanvasClock = Arc<dyn Fn() -> Instant + Send + Sync>;
@@ -34,8 +38,8 @@ pub(crate) struct CanvasSnapshot {
 pub(crate) enum CanvasPlan {
     /// Answer from the cache: no Slack call.
     Fresh(CanvasSnapshot),
-    /// Past the window, or changed elsewhere: ask `files.info`, reuse the
-    /// document if the edit timestamp is unchanged.
+    /// Not checked for [`CANVAS_RECHECK_AFTER`], or changed elsewhere: ask
+    /// `files.info`, reuse the document if the edit timestamp is unchanged.
     Revalidate(CanvasSnapshot),
     /// A forced or first load: `files.info` and a download. Carries the
     /// cached canvas, if any, to serve when the fetch fails.
@@ -89,8 +93,7 @@ impl CanvasCache {
                 CanvasPlan::Fetch(Some(entry.snapshot.clone()))
             };
         }
-        if !entry.stale && now.saturating_duration_since(entry.fetched_at) < CANVAS_REVALIDATE_AFTER
-        {
+        if !entry.stale && now.saturating_duration_since(entry.fetched_at) < CANVAS_RECHECK_AFTER {
             CanvasPlan::Fresh(entry.snapshot.clone())
         } else {
             CanvasPlan::Revalidate(entry.snapshot.clone())

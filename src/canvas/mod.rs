@@ -29,6 +29,7 @@ mod tests;
 
 pub(crate) use cache::{
     system_clock, CanvasCache, CanvasClock, CanvasPlan, CanvasSnapshot, CANVAS_CACHE_CAPACITY,
+    CANVAS_RECHECK_AFTER, CANVAS_TITLE_BATCH,
 };
 pub(crate) use convert::convert;
 pub(crate) use document::CanvasDocument;

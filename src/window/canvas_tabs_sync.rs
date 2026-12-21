@@ -97,6 +97,7 @@ impl ConduitWindow {
         if let (true, Some(tabs)) = (changed, tabs) {
             self.rebuild_canvas_toggles(&tabs);
             imp.canvas_tabs_shown.replace(tabs);
+            self.request_canvas_titles();
         }
         let has_tabs = !imp.canvas_tabs_shown.borrow().is_empty();
         if has_tabs != imp.canvas_tabs_active.get() {
@@ -118,6 +119,7 @@ impl ConduitWindow {
 
     fn rebuild_canvas_toggles(&self, tabs: &[CanvasTab]) {
         let bar = self.imp().conversation_tab_bar.get();
+        let titles = self.imp().canvas_titles.borrow();
         self.imp().canvas_tabs_syncing.set(true);
         bar.remove_all();
         let messages = gettext("Messages");
@@ -129,12 +131,12 @@ impl ConduitWindow {
                 .build(),
         );
         for (index, tab) in tabs.iter().enumerate() {
-            let label = tab_label(tab);
+            let label = tab_label(tab, &titles);
             bar.add(
                 adw::Toggle::builder()
                     .name(toggle_name(index + 1))
                     .label(label.as_str())
-                    .tooltip(gettext("Canvas: {label}").replace("{label}", &label))
+                    .tooltip(tab_tooltip(&label))
                     .build(),
             );
         }

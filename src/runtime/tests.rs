@@ -7807,6 +7807,11 @@ fn expected_runtime_admission(command: &RuntimeCommand) -> RuntimeAdmissionPolic
         RuntimeCommand::LoadCanvas { file_id, .. } => RuntimeAdmissionPolicy::coalescible(
             RuntimeAdmissionKey::Canvas(OpaqueAdmissionTarget::digest(&[file_id])),
         ),
+        RuntimeCommand::LoadCanvasTitles { file_ids } => RuntimeAdmissionPolicy::coalescible(
+            RuntimeAdmissionKey::CanvasTitles(OpaqueAdmissionTarget::digest(
+                &file_ids.iter().map(String::as_str).collect::<Vec<_>>(),
+            )),
+        ),
         RuntimeCommand::LoadImageAsset { key, .. } => RuntimeAdmissionPolicy::coalescible(
             RuntimeAdmissionKey::ImageAsset(OpaqueAdmissionTarget::digest(&[key])),
         ),
@@ -7888,6 +7893,7 @@ fn expected_legacy_scheduling(
         | RuntimeCommand::LoadActivity
         | RuntimeCommand::LoadUser { .. }
         | RuntimeCommand::LoadChannelInfo { .. }
+        | RuntimeCommand::LoadCanvasTitles { .. }
         | RuntimeCommand::LoadUserProfile { .. } => (true, None, RuntimeTaskLane::Background),
         RuntimeCommand::LoadImageAsset { .. }
         | RuntimeCommand::LoadMedia { .. }

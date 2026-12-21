@@ -58,7 +58,7 @@ fn entry_inside_the_window_is_answered_from_cache() {
     let clock = FakeClock::new();
     let mut cache = cache(4, &clock);
     cache.insert("F1", snapshot("one", 10));
-    clock.advance(299);
+    clock.advance(29);
     let CanvasPlan::Fresh(hit) = cache.plan("F1", false, cache.now()) else {
         panic!("expected a cache hit");
     };
@@ -70,7 +70,7 @@ fn entry_past_the_window_is_revalidated_and_renewing_restarts_it() {
     let clock = FakeClock::new();
     let mut cache = cache(4, &clock);
     cache.insert("F1", snapshot("one", 10));
-    clock.advance(301);
+    clock.advance(31);
     assert!(matches!(
         cache.plan("F1", false, cache.now()),
         CanvasPlan::Revalidate(_)

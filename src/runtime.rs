@@ -451,6 +451,15 @@ impl RuntimeCommand {
                     OpaqueAdmissionTarget::digest(&[file_id]),
                 )),
             ),
+            Self::LoadCanvasTitles { file_ids } => RuntimeCommandDescriptor::request(
+                OperationContext::new(RuntimeOperation::Canvas, RuntimeTarget::Workspace),
+                RuntimeTaskLane::Background,
+                RuntimeAdmissionPolicy::coalescible(RuntimeAdmissionKey::CanvasTitles(
+                    OpaqueAdmissionTarget::digest(
+                        &file_ids.iter().map(String::as_str).collect::<Vec<_>>(),
+                    ),
+                )),
+            ),
             Self::LoadSavedItems => RuntimeCommandDescriptor::navigation(
                 workspace(RuntimeOperation::SavedItems),
                 NavigationSlot::Main,
@@ -971,6 +980,11 @@ pub enum RuntimeEventKind {
         file_id: String,
         error: CanvasError,
     },
+    /// Titles of canvas files for `LoadCanvasTitles`, as `(file id, title)`;
+    /// files without a title or access are left out.
+    CanvasTitles {
+        titles: Vec<(String, String)>,
+    },
     /// A realtime change for a canvas the runtime cache holds; its next load
     /// refetches. Only the visible tab needs to reload.
     CanvasStale {
@@ -1162,6 +1176,9 @@ impl RuntimeEventKind {
                 RuntimeOperation::Canvas,
                 RuntimeTarget::File(file_id.clone()),
             ),
+            Self::CanvasTitles { .. } => {
+                OperationContext::new(RuntimeOperation::Canvas, RuntimeTarget::Workspace)
+            }
             Self::SavedItemsLoaded(_) => {
                 OperationContext::new(RuntimeOperation::SavedItems, RuntimeTarget::Workspace)
             }
@@ -2719,13 +2736,19 @@ impl InertTestRuntime {
     /// Takes the commands waiting on the interactive lane (canvas loads,
     /// history), oldest first, without waiting.
     pub(crate) fn take_interactive_commands(&self) -> Vec<RuntimeCommand> {
+        self.take_lane_commands(RuntimeTaskLane::Interactive)
+    }
+
+    /// Takes the commands waiting on the background lane (canvas titles,
+    /// discovery), oldest first, without waiting.
+    pub(crate) fn take_background_commands(&self) -> Vec<RuntimeCommand> {
+        self.take_lane_commands(RuntimeTaskLane::Background)
+    }
+
+    fn take_lane_commands(&self, lane: RuntimeTaskLane) -> Vec<RuntimeCommand> {
         use futures_util::FutureExt;
         let mut commands = Vec::new();
-        while let Some(Some(queued)) = self
-            ._commands
-            .recv_lane(RuntimeTaskLane::Interactive)
-            .now_or_never()
-        {
+        while let Some(Some(queued)) = self._commands.recv_lane(lane).now_or_never() {
             commands.push(queued.request.command);
         }
         commands
@@ -6008,6 +6031,16 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                 }
             };
             context.events.send_event(event);
+        }
+        RuntimeCommand::LoadCanvasTitles { file_ids } => {
+            let api = require_slack(context.slack)?;
+            let events = context.events;
+            context
+                .canvas
+                .load_titles(api, &file_ids, |titles| {
+                    events.send_event(RuntimeEventKind::CanvasTitles { titles });
+                })
+                .await;
         }
         RuntimeCommand::LoadSavedItems => {
             let api = require_slack(context.slack)?;

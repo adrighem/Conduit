@@ -620,6 +620,19 @@ mod imp {
         pub(super) canvas_source: RefCell<CanvasSource>,
         /// The pending debounced reload of the visible canvas.
         pub(super) canvas_stale_timer: RefCell<Option<glib::SourceId>>,
+        /// Titles of canvas files, for tabs whose Slack label is empty.
+        pub(super) canvas_titles: RefCell<HashMap<String, String>>,
+        /// File ids a title request was sent for this session.
+        pub(super) canvas_titles_requested: RefCell<HashSet<String>>,
+        /// The repeating revalidation of the visible canvas, running only
+        /// while a canvas tab is up and the window is active.
+        pub(super) canvas_poll_timer: RefCell<Option<glib::SourceId>>,
+        /// When the shown canvas was last asked for, to catch up on
+        /// re-activation.
+        pub(super) canvas_poll_last: Cell<Option<std::time::Instant>>,
+        /// Stands in for `is-active` in tests: a test window never is.
+        #[cfg(test)]
+        pub(super) canvas_window_active_override: Cell<bool>,
         /// Toasts the canvas page showed, for tests.
         #[cfg(test)]
         pub(super) canvas_toasts_shown: RefCell<Vec<String>>,
@@ -8704,6 +8717,7 @@ impl ConduitWindow {
                 self.apply_canvas_failed(&file_id, &error);
             }
             RuntimeEventKind::CanvasStale { file_id } => self.apply_canvas_stale(&file_id),
+            RuntimeEventKind::CanvasTitles { titles } => self.apply_canvas_titles(&titles),
             RuntimeEventKind::FileUploaded(name) => {
                 let upload_target = match &meta.context.target {
                     RuntimeTarget::Upload {

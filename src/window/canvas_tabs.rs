@@ -6,7 +6,8 @@
 //! the search bar toggle, and never reaches `WorkspaceState`. Canvas work
 //! queues only `CANVAS`, never `MAIN`, so the timeline does not rebind. The
 //! strip sync lives in `canvas_tabs_sync`, the debounced stale reload in
-//! `canvas_tabs_stale`.
+//! `canvas_tabs_stale`, the tab names in `canvas_tabs_titles` and the
+//! revalidation timer of the visible canvas in `canvas_tabs_poll`.
 
 use super::*;
 use crate::canvas::{
@@ -93,16 +94,6 @@ fn toggle_position(name: &str) -> Option<usize> {
         .map(|index| index + 1)
 }
 
-/// The label a tab shows: Slack's, or a localized "Canvas" when empty.
-fn tab_label(tab: &CanvasTab) -> String {
-    let label = tab.label.trim();
-    if label.is_empty() {
-        gettext("Canvas")
-    } else {
-        label.to_string()
-    }
-}
-
 /// Slack's web address of canvas `file_id`, for a canvas whose metadata
 /// never loaded (no access) and so came without a permalink.
 fn fallback_canvas_url(workspace_url: &str, team_id: &str, file_id: &str) -> String {
@@ -186,6 +177,7 @@ impl ConduitWindow {
             }
         }
         self.add_controller(controller);
+        self.setup_canvas_poll();
     }
 
     pub(super) fn canvas_view(&self) -> Option<Rc<CanvasView>> {
@@ -203,6 +195,7 @@ impl ConduitWindow {
         }
         imp.canvas_tab_selection.replace(selection.clone());
         self.cancel_canvas_stale_reload();
+        self.stop_canvas_poll();
         self.sync_active_canvas_toggle();
         match selection {
             CanvasTabSelection::Messages => {
@@ -219,10 +212,8 @@ impl ConduitWindow {
                         view.show_loading(&self.canvas_tab_label(&tab_id));
                     }
                 }
-                self.send_command(RuntimeCommand::LoadCanvas {
-                    file_id,
-                    force: false,
-                });
+                self.revalidate_shown_canvas();
+                self.restart_canvas_poll();
                 let bar = imp.conversation_tab_bar.get();
                 let in_bar =
                     GtkWindowExt::focus(self).is_some_and(|widget| widget.is_ancestor(&bar));
@@ -243,6 +234,7 @@ impl ConduitWindow {
     /// Forgets every canvas widget, for a workspace reset.
     pub(super) fn clear_canvas_tabs(&self) {
         self.select_canvas_tab(CanvasTabSelection::Messages, false);
+        self.clear_canvas_titles();
         if let Some(view) = self.canvas_view() {
             view.clear();
         }
@@ -255,7 +247,7 @@ impl ConduitWindow {
             .borrow()
             .iter()
             .find(|tab| tab.tab_id == tab_id)
-            .map(tab_label)
+            .map(|tab| tab_label(tab, &self.imp().canvas_titles.borrow()))
             .unwrap_or_else(|| gettext("Canvas"))
     }
 
@@ -280,6 +272,9 @@ impl ConduitWindow {
         if let Some(view) = self.canvas_view() {
             view.show_loading(&self.canvas_tab_label(&tab_id));
         }
+        self.imp()
+            .canvas_poll_last
+            .set(Some(std::time::Instant::now()));
         self.send_command(RuntimeCommand::LoadCanvas {
             file_id,
             force: true,
@@ -335,6 +330,7 @@ impl ConduitWindow {
         header: CanvasHeader,
         document: &Arc<CanvasDocument>,
     ) {
+        self.set_canvas_title(file_id, &header.title);
         let tab_id = match &*self.imp().canvas_tab_selection.borrow() {
             CanvasTabSelection::Canvas {
                 tab_id,
@@ -358,13 +354,20 @@ impl ConduitWindow {
         }
     }
 
+    /// A failed load. A background revalidation (the shown document is on
+    /// screen) that fails keeps the document; only a canvas that cannot be
+    /// seen any more, or a load the user waits on, shows the failure.
     pub(super) fn apply_canvas_failed(&self, file_id: &str, error: &CanvasError) {
         if !self.imp().canvas_tab_selection.borrow().shows_file(file_id) {
             return;
         }
-        if let Some(view) = self.canvas_view() {
-            view.show_error(error);
+        let Some(view) = self.canvas_view() else {
+            return;
+        };
+        if *error != CanvasError::NoAccess && view.shows_document(file_id) {
+            return;
         }
+        view.show_error(error);
     }
 
     /// Shows cached images at once and requests the others through the
@@ -422,11 +425,16 @@ impl ConduitWindow {
     }
 }
 
+#[path = "canvas_tabs_poll.rs"]
+mod poll;
 #[path = "canvas_tabs_stale.rs"]
 mod stale;
 #[path = "canvas_tabs_sync.rs"]
 mod sync;
+#[path = "canvas_tabs_titles.rs"]
+mod titles;
 pub(super) use sync::CanvasSource;
+use titles::{tab_label, tab_tooltip};
 
 #[cfg(test)]
 #[path = "canvas_tabs_tests.rs"]

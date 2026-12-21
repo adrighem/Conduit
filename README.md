@@ -217,9 +217,10 @@ defensively and falls back to normal Web API refreshes when needed.
   Channels), From, In and Last 7 days filters (Slack applies all but People and
   Channels, which match names in the local directory), source-message
   navigation, Slack permalink handling, and an internal image and video viewer.
-- Canvas tabs: a conversation's Slack canvases appear as tabs next to Messages and
-  render read-only with native widgets (headings, lists, check lists, tables, code,
-  images). Editing happens in Slack through **Open in Slack**.
+- Canvas tabs: a conversation's Slack canvases appear as tabs next to Messages,
+  named after the canvas, and render read-only with native widgets (headings,
+  lists, check lists, tables, code, images). An open canvas stays fresh while the
+  window is focused. Editing happens in Slack through **Open in Slack**.
 - Status viewing and editing (with each author's status emoji in message
   headers), person profile actions, relevant desktop
   notifications, and optional realtime updates.
