@@ -217,6 +217,9 @@ defensively and falls back to normal Web API refreshes when needed.
   Channels), From, In and Last 7 days filters (Slack applies all but People and
   Channels, which match names in the local directory), source-message
   navigation, Slack permalink handling, and an internal image and video viewer.
+- Canvas tabs: a conversation's Slack canvases appear as tabs next to Messages and
+  render read-only with native widgets (headings, lists, check lists, tables, code,
+  images). Editing happens in Slack through **Open in Slack**.
 - Status viewing and editing (with each author's status emoji in message
   headers), person profile actions, relevant desktop
   notifications, and optional realtime updates.
@@ -242,7 +245,7 @@ release changes.
 - Conduit renders edited and deleted message states but does not yet provide message
   editing or deletion controls.
 - Rich composer formatting, typing indicators, general live presence, sidebar
-  avatars, canvases, workflows, custom sidebar sections, and full Slack
+  avatars, canvas editing, workflows, custom sidebar sections, and full Slack
   administration are not implemented.
 - Native production huddle joining is not implemented. Conduit discovers supported
   huddles and opens the exact huddle in Slack. See
@@ -355,6 +358,7 @@ links remain in the browser unless Slack or the browser hands off a `slack://` U
 | Upload file | `Ctrl+O` |
 | Back / forward through visited conversations and views | `Alt+Left` / `Alt+Right` |
 | Close thread | `Ctrl+Shift+W` |
+| Next / previous canvas tab | `Ctrl+Page Down` / `Ctrl+Page Up` |
 | Show the complete shortcut list | `Ctrl+?` |
 
 Opening a new conversation drops the forward history. Long-pressing the Back

@@ -25,6 +25,8 @@ This keeps workflow buttons, menus, canvas/list links, and other Slack-hosted co
 
 Conduit should natively render references and summaries when Slack includes them in messages. It should not natively create, edit, administer, or run advanced Slack product surfaces.
 
+Canvases are the one surface Conduit renders in full, read-only: a conversation's canvas tabs (Slack's `properties.tabs`) appear next to Messages, and each canvas is downloaded as Slack's Quip HTML, converted off the GTK thread into a native page model and shown with native widgets. Editing, comments and anything interactive stay in Slack through **Open in Slack**. See the canvas tabs track (`conductor/tracks/canvas_tabs_20261124/`) for the wire format.
+
 For huddles, Conduit may render supported active-room metadata and maintain a generic, capability-gated media engine. That engine and its synthetic harness are not evidence of Slack huddle interoperability. See [Slack huddles](huddles.md) for the current boundary.
 
 ## Deferred
