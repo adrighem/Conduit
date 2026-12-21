@@ -115,6 +115,11 @@ pub enum RuntimeCommand {
         file_id: String,
         force: bool,
     },
+    /// Asks for the titles of canvas tabs (`files.info` only, never a
+    /// download), because Slack sends their labels empty.
+    LoadCanvasTitles {
+        file_ids: Vec<String>,
+    },
     LoadFile {
         file_id: String,
         share_requested: bool,
@@ -379,6 +384,7 @@ pub enum RuntimeAdmissionKey {
     ActivityBackfill,
     ChannelInfo(OpaqueAdmissionTarget),
     Canvas(OpaqueAdmissionTarget),
+    CanvasTitles(OpaqueAdmissionTarget),
     User {
         scope: UserLoadScope,
         target: OpaqueAdmissionTarget,

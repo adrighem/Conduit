@@ -145,20 +145,20 @@ impl Drop for MockSlack {
 }
 
 /// A clock that only moves when the test says so.
-struct FakeClock {
+pub(super) struct FakeClock {
     base: Instant,
     offset_secs: Arc<AtomicU64>,
 }
 
 impl FakeClock {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             base: Instant::now(),
             offset_secs: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    fn loader(&self) -> CanvasLoader {
+    pub(super) fn loader(&self) -> CanvasLoader {
         let base = self.base;
         let offset = self.offset_secs.clone();
         let clock: CanvasClock =
@@ -166,12 +166,12 @@ impl FakeClock {
         CanvasLoader::with_clock(16, clock)
     }
 
-    fn advance(&self, secs: u64) {
+    pub(super) fn advance(&self, secs: u64) {
         self.offset_secs.fetch_add(secs, Ordering::SeqCst);
     }
 }
 
-fn run<T>(future: impl Future<Output = T>) -> T {
+pub(super) fn run<T>(future: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -193,7 +193,7 @@ fn perf_guard_canvas_cache_hit_sends_no_slack_call() {
     run(async {
         let first = loader.load(&api, "F1", false).await.unwrap();
         assert_eq!(slack.calls(), (1, 1));
-        clock.advance(299);
+        clock.advance(29);
         for _ in 0..3 {
             let hit = loader.load(&api, "F1", false).await.unwrap();
             assert!(Arc::ptr_eq(&first.document, &hit.document));
@@ -241,7 +241,7 @@ fn stale_window_with_unchanged_edit_timestamp_skips_the_download() {
     let (loader, api) = (clock.loader(), slack.api());
     run(async {
         let first = loader.load(&api, "F1", false).await.unwrap();
-        clock.advance(301);
+        clock.advance(31);
         let second = loader.load(&api, "F1", false).await.unwrap();
         assert!(Arc::ptr_eq(&first.document, &second.document));
         assert_eq!(slack.calls(), (2, 1));
@@ -261,7 +261,7 @@ fn stale_window_with_a_new_edit_timestamp_downloads_again() {
             101,
             r#"<div class="quip-canvas-content"><h2>New</h2></div>"#,
         );
-        clock.advance(301);
+        clock.advance(31);
         let second = loader.load(&api, "F1", false).await.unwrap();
         assert!(!Arc::ptr_eq(&first.document, &second.document));
         assert_eq!(second.edited, Some(101));
@@ -402,7 +402,7 @@ fn hidden_canvas_is_no_access_and_leaves_the_cache() {
     slack.fail_info(None);
     run(loader.load(&api, "F1", false)).unwrap();
     slack.fail_info(Some("not_visible"));
-    clock.advance(301);
+    clock.advance(31);
     assert_eq!(
         run(loader.load(&api, "F1", false)).unwrap_err(),
         CanvasError::NoAccess
@@ -454,7 +454,7 @@ fn failed_reload_serves_the_cached_canvas_and_retries_next_time() {
     let (loader, api) = (clock.loader(), slack.api());
     run(async {
         let first = loader.load(&api, "F1", false).await.unwrap();
-        clock.advance(301);
+        clock.advance(31);
         slack.fail_info(Some("internal_error"));
         let served = loader.load(&api, "F1", false).await.unwrap();
         assert!(Arc::ptr_eq(&first.document, &served.document));

@@ -55,9 +55,14 @@ fn toggle_names_round_trip() {
 }
 
 #[test]
-fn empty_slack_label_shows_a_canvas_label() {
-    assert_eq!(tab_label(&tab("T", "  ", "F")), gettext("Canvas"));
-    assert_eq!(tab_label(&tab("T", "Plan", "F")), "Plan");
+fn tab_label_prefers_slacks_label_then_the_title_then_canvas() {
+    let mut titles = HashMap::new();
+    assert_eq!(tab_label(&tab("T", "  ", "F"), &titles), gettext("Canvas"));
+    assert_eq!(tab_label(&tab("T", "Plan", "F"), &titles), "Plan");
+    titles.insert("F".to_string(), "Strategy".to_string());
+    assert_eq!(tab_label(&tab("T", "  ", "F"), &titles), "Strategy");
+    assert_eq!(tab_label(&tab("T", "Plan", "F"), &titles), "Plan");
+    assert_eq!(tab_label(&tab("T", "", "G"), &titles), gettext("Canvas"));
 }
 
 #[test]
@@ -565,5 +570,7 @@ mod graphical {
     }
 }
 
+#[path = "canvas_tabs_fresh_tests.rs"]
+mod fresh;
 #[path = "canvas_tabs_polish_tests.rs"]
 mod polish;

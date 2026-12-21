@@ -1,13 +1,14 @@
 //! Runtime side of canvas tabs: one load pipeline per canvas file id
-//! (`files.info`, content download, conversion) behind an in-memory cache.
-//! Everything here runs on the runtime workers, never on the GTK thread.
+//! (`files.info`, content download, conversion) behind an in-memory cache,
+//! plus the metadata-only title requests of `canvas_titles`. Everything here
+//! runs on the runtime workers, never on the GTK thread.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, Semaphore};
 
 use crate::canvas::{
     convert, system_clock, CanvasCache, CanvasClock, CanvasError, CanvasPlan, CanvasSnapshot,
@@ -17,6 +18,8 @@ use crate::slack::SlackApi;
 use crate::socket_mode::SocketModeEvent;
 
 use super::RuntimeEventKind;
+
+use self::titles::{TitleBook, CANVAS_TITLE_CONCURRENCY};
 
 pub(crate) use crate::slack::CanvasInfo;
 
@@ -53,6 +56,9 @@ type Gates = Arc<Mutex<HashMap<String, Arc<Gate>>>>;
 pub(crate) struct CanvasLoader {
     cache: Arc<Mutex<CanvasCache>>,
     gates: Gates,
+    titles: Arc<Mutex<TitleBook>>,
+    /// Caps the `files.info` calls of title requests across commands.
+    title_slots: Arc<Semaphore>,
 }
 
 impl CanvasLoader {
@@ -64,12 +70,15 @@ impl CanvasLoader {
         Self {
             cache: Arc::new(Mutex::new(CanvasCache::new(capacity, clock))),
             gates: Arc::default(),
+            titles: Arc::default(),
+            title_slots: Arc::new(Semaphore::new(CANVAS_TITLE_CONCURRENCY)),
         }
     }
 
-    /// Loads one canvas. A cached canvas younger than the revalidation window
-    /// is returned without a Slack call; an older or changed one is kept when
-    /// its edit timestamp is unchanged. `force` always refetches, unless a
+    /// Loads one canvas. A cached canvas checked less than
+    /// `CANVAS_RECHECK_AFTER` ago is returned without a Slack call; an older
+    /// or changed one is kept when its edit timestamp is unchanged, so the
+    /// same `Arc` comes back and the window rebuilds nothing. `force` always refetches, unless a
     /// load that started after this request already did. When Slack fails
     /// for any reason but `NoAccess`, a cached canvas is served as it is and
     /// stays due for revalidation; `NoAccess` evicts it.
@@ -94,7 +103,18 @@ impl CanvasLoader {
                 (Some(cached), result)
             }
             CanvasPlan::Fetch(cached) => {
-                let result = match source.info(file_id).await {
+                let known = if force || cached.is_some() {
+                    None
+                } else {
+                    self.recent_info(file_id)
+                };
+                let info = match known {
+                    Some(info) => Ok(info),
+                    None => source.info(file_id).await.inspect(|info| {
+                        self.note_info(file_id, info);
+                    }),
+                };
+                let result = match info {
                     Ok(info) => self.fetch(source, &load, info).await,
                     Err(error) => Err(error),
                 };
@@ -104,6 +124,7 @@ impl CanvasLoader {
         match (result, cached) {
             (Err(CanvasError::NoAccess), _) => {
                 self.lock_cache().remove(file_id);
+                self.forget_info(file_id);
                 Err(CanvasError::NoAccess)
             }
             (Err(error), Some(cached)) => {
@@ -143,6 +164,7 @@ impl CanvasLoader {
         cached: CanvasSnapshot,
     ) -> Result<CanvasSnapshot, CanvasError> {
         let info = source.info(load.file_id).await?;
+        self.note_info(load.file_id, &info);
         if info.edited.is_some() && info.edited == cached.edited {
             let mut cache = self.lock_cache();
             cache.renew(load.file_id, info.title.clone(), info.permalink.clone());
@@ -244,6 +266,9 @@ impl Drop for GateLease {
         }
     }
 }
+
+#[path = "canvas_titles.rs"]
+mod titles;
 
 #[cfg(test)]
 #[path = "canvas_tests.rs"]

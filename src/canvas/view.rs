@@ -154,6 +154,13 @@ impl CanvasView {
         }
     }
 
+    /// Whether the tree of `file_id` is what the page shows right now, as
+    /// opposed to a loading or failure state.
+    pub(crate) fn shows_document(&self, file_id: &str) -> bool {
+        self.shown_file_id().as_deref() == Some(file_id)
+            && self.widgets.state_stack.visible_child_name().as_deref() == Some("document")
+    }
+
     /// Shows the canvas `title` as loading; nothing to reload meanwhile.
     pub(crate) fn show_loading(&self, title: &str) {
         self.set_header(&CanvasHeader {
