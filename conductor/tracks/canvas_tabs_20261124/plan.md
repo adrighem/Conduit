@@ -36,12 +36,13 @@ No code in later phases starts before this phase is done.
 
 ## Phase 3: UI Template and Renderer
 
-- [ ] Task: In `src/window.ui`, add the tab strip `conversation_tab_bar` (`AdwToggleGroup`) as a `<child type="top">` of the conversation `AdwToolbarView`, after the search bar and huddle revealer, `visible=False` by default
-- [ ] Task: Replace that toolbar view's content with `GtkStack` `conversation_view_stack`
+- [x] Task: In `src/window.ui`, add the tab strip `conversation_tab_bar` (`AdwToggleGroup`) as a `<child type="top">` of the conversation `AdwToolbarView`, after the search bar and huddle revealer, `visible=False` by default
+- [x] Task: Replace that toolbar view's content with `GtkStack` `conversation_view_stack`
   - Page `messages`: existing `message_pane` (timeline plus `message_composer`), so the composer hides with it
   - Page `canvas`: one reusable canvas view (not one page per canvas)
-- [ ] Task: Canvas view widgets: title, edited label, reload button, Open in Slack button, `GtkScrolledWindow` for the document, `AdwStatusPage` for loading/failed/no access
-- [ ] Task: `src/canvas/render.rs`: `CanvasDocument` to native widgets, reusing `cached_mrkdwn_widget`, `MarkupStyle` and `timeline_media`; task list checkboxes insensitive
+- [x] Task: Canvas view widgets: title, edited label, reload button, Open in Slack button, `GtkScrolledWindow` for the document, `AdwStatusPage` for loading/failed/no access
+- [x] Task: `src/canvas/render.rs`: `CanvasDocument` to native widgets, reusing `cached_mrkdwn_widget`, `MarkupStyle` and `timeline_media`; task list checkboxes insensitive
+  - Pango markup comes straight from the inline runs (`render_markup.rs`), not through `cached_mrkdwn_widget`: canvas runs are not mrkdwn. Labels follow `text_markup_widget` (selectable, wrapping, `document` class); tables, quotes and code reuse the timeline CSS classes. Links go to a caller supplied `LinkHandler`; images are placeholder slots (`CanvasRender::image_keys`, `set_texture`, `mark_failed`), nothing is fetched
 
 ## Phase 4: Window Integration
 
