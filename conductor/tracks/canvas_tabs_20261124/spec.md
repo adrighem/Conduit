@@ -11,7 +11,7 @@ Conduit renders canvases; it never edits them. An **Open in Slack** button hands
 | Topic | Decision |
 |-------|----------|
 | Tab content | Read-only native render of the canvas content. |
-| Tab sources | Slack's `properties.tabs` entries of type canvas (channel canvas plus pinned canvases), Slack order and labels. Fallback: `properties.canvas` when `tabs` is absent. Canvases known to be empty are skipped. |
+| Tab sources | Slack's `properties.tabs` entries of type `canvas` and `channel_canvas`, Slack order and labels. Fallback: `properties.canvas` when `tabs` is absent. Empty channel canvases and disabled tabs are skipped. |
 | Placement | Tab strip (`AdwToggleGroup`, libadwaita 1.7) as a `<child type="top">` of the conversation `AdwToolbarView`, below the search bar and huddle revealer, so it never scrolls away. Hidden when the conversation has no canvas tabs. |
 | Composer and thread | Composer hidden on a canvas tab. An open thread pane stays open and usable. |
 | Tab on conversation switch | Resets to Messages. |
@@ -20,6 +20,24 @@ Conduit renders canvases; it never edits them. An **Open in Slack** button hands
 | Invalidation | New `UiInvalidations::CANVAS` for tab strip and canvas view updates. Canvas work never queues `MAIN`, so the timeline does not rebind. |
 | Loading | Lazy: only when a canvas tab is activated. Never at startup, never on conversation select. |
 | Cache | Runtime-side in-memory LRU of `Arc<CanvasDocument>` keyed by file id and Slack's edit timestamp. Re-activating a tab reuses the cached document; it is revalidated at most every 5 minutes while the tab is visible. The GTK side keeps only the widget tree of the shown canvas. |
+
+## Wire Format (Phase 0 findings, 2026-12-21)
+
+Probed with the session token (`xoxc` plus `d` cookie): 2 private and 2 public channels, then a `files.list types=canvas` scan (153 canvases visible) of which 50 were downloaded (the 25 oldest and the 25 largest).
+
+- **Tabs.** `properties.tabs` is an ordered list of `{id, type, label, data?, is_disabled?}`. Types seen: `canvas` (`data: {file_id, shared_ts}`), `channel_canvas` (no `data`; points at `properties.canvas`), `files`, `folder`, `bookmarks`, `workflows`. `properties.tabz` and `properties.meeting_notes` also exist and are ignored.
+- **Channel canvas.** `properties.canvas = {file_id, is_empty, quip_thread_id, is_migrated}`. The `channel_canvas` tab maps to it; skip it when `properties.canvas` is missing (seen on a public channel), `is_empty`, or the tab has `is_disabled: true`.
+- **Access.** A canvas tab can point to a file the user cannot see: `files.info` returns `not_visible`. The tab still shows; the view shows the no-access state.
+- **Metadata.** `files.info` with `filetype: quip`, `mimetype: application/vnd.slack-docs`. Use `title`, `permalink`, `edit_timestamp` (int, cache key), `updated`, `editors`, `url_private`. `files.list types=canvas` works too (not needed by the feature).
+- **Content.** GET `url_private` with the `d` cookie (no bearer needed): HTTP 200, `text/html`, same host, no redirect. Empty canvases return HTTP 200 with a 0 byte body (empty state). `url_private_download` returns the same bytes.
+- **HTML shape.** Root `div.quip-canvas-content`; every element carries a `temp:C:...` id; Slack's template canvases mark placeholder text with `class="default-content"`.
+  - Blocks: `h1`/`h2`/`h3`; `p.line` (empty one is a blank line); `hr`; `blockquote > p.line`; code blocks as `p.prettyprint` with `br` line breaks; `p.embedded-file` / `p.embedded-link` (text only, render as a chip).
+  - Lists: `div[data-section-style]` wrapping `ul > li > span + br`. Style `5` bullet, `6` numbered, `7` check list (`li.checked` when ticked). Nesting is a sibling `ul` after the parent `li`, not inside it.
+  - Images: block image `div[data-section-style="11"] > img[src][width][height]` (with caption text); inline `img[src][data-is-slack]`.
+  - Tables: `table[data-header] > tr > th|td`; cells hold `p` and lists (check lists in cells are common).
+  - Columns: `div.flexbox > div.flexbox-column` (render stacked, in order).
+  - Inline: `b`, `i`, `u`, `del`, `code`, `lnk[href]` (links), `control[data-remapped] > a` (Slack entities such as mentions; no href or id, text only).
+- **Not seen:** DM canvases (none among the 50 scanned), `h4`+.
 
 ## Requirements
 
