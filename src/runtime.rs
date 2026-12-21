@@ -2699,6 +2699,21 @@ impl InertTestRuntime {
     pub(crate) fn event_sender(&self) -> RuntimeEventMailboxSender {
         self.events.clone()
     }
+
+    /// Takes the commands waiting on the interactive lane (canvas loads,
+    /// history), oldest first, without waiting.
+    pub(crate) fn take_interactive_commands(&self) -> Vec<RuntimeCommand> {
+        use futures_util::FutureExt;
+        let mut commands = Vec::new();
+        while let Some(Some(queued)) = self
+            ._commands
+            .recv_lane(RuntimeTaskLane::Interactive)
+            .now_or_never()
+        {
+            commands.push(queued.request.command);
+        }
+        commands
+    }
 }
 
 #[cfg(test)]

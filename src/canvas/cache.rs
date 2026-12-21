@@ -153,6 +153,7 @@ impl CanvasCache {
         self.entries.remove(file_id);
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }

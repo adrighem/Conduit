@@ -86,11 +86,31 @@ pub const WINDOW_SHORTCUTS: &[ActionShortcut] = &[
     },
 ];
 
+/// Conversation tab cycling. Registered in the capture phase, ahead of the
+/// composer's own Ctrl+Page Up/Down bindings, and enabled only while the
+/// conversation has canvas tabs.
+pub const CONVERSATION_TAB_SHORTCUTS: &[ActionShortcut] = &[
+    ActionShortcut {
+        action: "win.next-conversation-tab",
+        accelerators: &["<control>Page_Down"],
+    },
+    ActionShortcut {
+        action: "win.previous-conversation-tab",
+        accelerators: &["<control>Page_Up"],
+    },
+];
+
 #[cfg(test)]
-fn accelerators_for_action(action: &str) -> Option<&'static [&'static str]> {
+fn all_shortcuts() -> impl Iterator<Item = &'static ActionShortcut> {
     APP_SHORTCUTS
         .iter()
         .chain(WINDOW_SHORTCUTS.iter())
+        .chain(CONVERSATION_TAB_SHORTCUTS.iter())
+}
+
+#[cfg(test)]
+fn accelerators_for_action(action: &str) -> Option<&'static [&'static str]> {
+    all_shortcuts()
         .find(|shortcut| shortcut.action == action)
         .map(|shortcut| shortcut.accelerators)
 }
@@ -134,6 +154,14 @@ mod tests {
             accelerators_for_action("win.go-forward").unwrap(),
             ["<alt>Right"]
         );
+        assert_eq!(
+            accelerators_for_action("win.next-conversation-tab").unwrap(),
+            ["<control>Page_Down"]
+        );
+        assert_eq!(
+            accelerators_for_action("win.previous-conversation-tab").unwrap(),
+            ["<control>Page_Up"]
+        );
     }
 
     #[test]
@@ -141,7 +169,7 @@ mod tests {
         let mut actions = HashSet::new();
         let mut accelerators = HashSet::new();
 
-        for shortcut in APP_SHORTCUTS.iter().chain(WINDOW_SHORTCUTS.iter()) {
+        for shortcut in all_shortcuts() {
             assert!(
                 actions.insert(shortcut.action),
                 "duplicate action {}",
@@ -175,9 +203,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let documented_set = documented.iter().cloned().collect::<HashSet<_>>();
-        let mut expected = APP_SHORTCUTS
-            .iter()
-            .chain(WINDOW_SHORTCUTS.iter())
+        let mut expected = all_shortcuts()
             .flat_map(|shortcut| shortcut.accelerators)
             .map(|accelerator| accelerator.to_ascii_lowercase())
             .collect::<HashSet<_>>();

@@ -46,24 +46,25 @@ No code in later phases starts before this phase is done.
 
 ## Phase 4: Window Integration
 
-- [ ] Task: `src/canvas/view.rs`: `CanvasView` controller (owns the canvas page widgets, `show_loading`, `show_document`, `show_error`); keeps the widget tree when the same `Arc<CanvasDocument>` is shown again (`Arc::ptr_eq`)
-- [ ] Task: `UiInvalidations::CANVAS` (next free bit) handled in the frame flush; canvas work never queues `MAIN`
-- [ ] Task: Active tab as window view state (`CanvasTabSelection` on `ConduitWindow`), reset to Messages in `select_conversation()`
-- [ ] Task: Tab strip sync on `CANVAS`: rebuild toggles only when the tab list changes, fall back to Messages when the active tab disappears
-- [ ] Task: Activating a canvas tab: show cache hit at once, else `show_loading` and send `LoadCanvas`; handle `CanvasLoaded` / `CanvasFailed` only if that tab is still active
-- [ ] Task: Open in Slack and links through `launch_external_uri` and the Slack link handler
-- [ ] Task: `Ctrl+Page Down` / `Ctrl+Page Up` tab cycling; add to `src/shortcuts-dialog.ui`; accessible labels on tabs
-- [ ] Task: Focus: entering a canvas tab focuses the tab strip; returning to Messages restores focus to `message_entry`
+- [x] Task: `src/canvas/view.rs`: `CanvasView` controller (owns the canvas page widgets, `show_loading`, `show_document`, `show_error`); keeps the widget tree when the same `Arc<CanvasDocument>` is shown again (`Arc::ptr_eq`)
+- [x] Task: `UiInvalidations::CANVAS` (next free bit) handled in the frame flush; canvas work never queues `MAIN`
+- [x] Task: Active tab as window view state (`CanvasTabSelection` on `ConduitWindow`), reset to Messages in `select_conversation()`
+- [x] Task: Tab strip sync on `CANVAS`: rebuild toggles only when the tab list changes, fall back to Messages when the active tab disappears
+- [x] Task: Activating a canvas tab: show cache hit at once, else `show_loading` and send `LoadCanvas`; handle `CanvasLoaded` / `CanvasFailed` only if that tab is still active
+- [x] Task: Open in Slack and links through `launch_external_uri` and the Slack link handler
+- [x] Task: `Ctrl+Page Down` / `Ctrl+Page Up` tab cycling; add to `src/shortcuts-dialog.ui`; accessible labels on tabs
+- [x] Task: Focus: entering a canvas tab focuses the tab strip; returning to Messages restores focus to `message_entry`
 
 ## Phase 5: Tests
 
-- [ ] Task: Graphical tests in `mod graphical` with `run_gtk_test` and `pump_until`
+- [x] Task: Graphical tests in `mod graphical` with `run_gtk_test` and `pump_until`
   - No canvas tabs: strip hidden, no `LoadCanvas` sent
   - Canvas tabs: strip shows Messages plus tabs in order
   - Canvas tab: composer hidden, open thread pane stays open, back to Messages keeps scroll and draft, focus back on `message_entry`
   - Conversation switch resets to Messages
   - Active tab removed by a patch: falls back to Messages
-- [ ] Task: Perf guards: `perf_guard_reselecting_loaded_canvas_tab_builds_zero_widgets` (graphical), a display-free guard that a cache hit sends no runtime command, and one that canvas updates queue no `MAIN`
+- [x] Task: Perf guards: `perf_guard_reselecting_loaded_canvas_tab_builds_zero_widgets` (graphical), a display-free guard that a cache hit sends no runtime command, and one that canvas updates queue no `MAIN`
+  - The cache hit guard is the runtime's `perf_guard_canvas_cache_hit_sends_no_slack_call` (Phase 2); the window always sends `LoadCanvas { force: false }` on activation and the runtime cache answers it. `perf_guard_canvas_updates_queue_no_main` lives in `src/window/canvas_tabs_tests.rs`
 
 ## Phase 6: Docs and Verification
 

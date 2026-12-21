@@ -57,6 +57,18 @@
             <property name="accelerator">&lt;Alt&gt;Right</property>
           </object>
         </child>
+        <child>
+          <object class="GtkShortcutsShortcut">
+            <property name="title" translatable="yes" context="shortcut window">Next Conversation Tab</property>
+            <property name="accelerator">&lt;Control&gt;Page_Down</property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkShortcutsShortcut">
+            <property name="title" translatable="yes" context="shortcut window">Previous Conversation Tab</property>
+            <property name="accelerator">&lt;Control&gt;Page_Up</property>
+          </object>
+        </child>
       </object>
     </child>
     <child>

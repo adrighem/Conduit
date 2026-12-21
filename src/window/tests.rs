@@ -4395,7 +4395,7 @@ fn replace_custom_emojis_and_control_actions_guard_invalidation_and_refresh_path
 
 /// Tests that create GTK widgets. They run only when
 /// `CONDUIT_GRAPHICAL_TESTS` is set (see `run_gtk_test`).
-mod graphical {
+pub(super) mod graphical {
     use super::*;
     use crate::timeline::cache::decode;
     use crate::timeline::tests::{
@@ -5107,7 +5107,7 @@ mod graphical {
         });
     }
 
-    fn ensure_test_window_resources() {
+    pub(in crate::window) fn ensure_test_window_resources() {
         static REGISTER_RESOURCES: std::sync::Once = std::sync::Once::new();
         REGISTER_RESOURCES.call_once(|| {
             if let Some(explicit) = std::env::var_os("CONDUIT_RESOURCE_PATH") {

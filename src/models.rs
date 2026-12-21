@@ -80,7 +80,6 @@ pub struct SlackConversation {
 /// fallback); the UI then shows its own localized "Canvas" label, which keeps
 /// this module free of gettext.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct CanvasTab {
     /// Slack's tab id (`Tab...`); `"canvas"` for the `properties.canvas` fallback.
     pub tab_id: String,
@@ -105,7 +104,6 @@ impl SlackConversation {
     /// and malformed entries are ignored. Without a `properties.tabs` list
     /// (absent, null or not an array) a non-empty `properties.canvas` becomes
     /// the only tab.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn canvas_tabs(&self) -> Vec<CanvasTab> {
         let Some(properties) = self.extra.get("properties") else {
             return Vec::new();
