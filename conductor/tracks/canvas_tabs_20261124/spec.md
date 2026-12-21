@@ -12,18 +12,21 @@ Conduit renders canvases; it never edits them. An **Open in Slack** button hands
 |-------|----------|
 | Tab content | Read-only native render of the canvas content. |
 | Tab sources | Slack's `properties.tabs` entries of type canvas (channel canvas plus pinned canvases), Slack order and labels. Fallback: `properties.canvas` when `tabs` is absent. Canvases known to be empty are skipped. |
-| Placement | Tab strip (`AdwToggleGroup`, libadwaita 1.7) below the conversation header bar, hidden when the conversation has no canvas tabs. |
+| Placement | Tab strip (`AdwToggleGroup`, libadwaita 1.7) as a `<child type="top">` of the conversation `AdwToolbarView`, below the search bar and huddle revealer, so it never scrolls away. Hidden when the conversation has no canvas tabs. |
 | Composer and thread | Composer hidden on a canvas tab. An open thread pane stays open and usable. |
 | Tab on conversation switch | Resets to Messages. |
+| Document model | Dedicated `CanvasDocument` / `CanvasNode`, never persisted. `MessageDocument` and `MessageNode` stay untouched: they are serialized into the message store, and canvases need page structure (headings, nested task lists) that messages do not. Inline text and media rendering are shared. |
+| State ownership | Tab metadata derives from the conversation (`canvas_tabs()`). The active tab is window view state, like the search bar toggle, not `WorkspaceState`. |
+| Invalidation | New `UiInvalidations::CANVAS` for tab strip and canvas view updates. Canvas work never queues `MAIN`, so the timeline does not rebind. |
 | Loading | Lazy: only when a canvas tab is activated. Never at startup, never on conversation select. |
-| Cache | In-memory LRU of rendered canvas documents keyed by file id and Slack's edit timestamp. Re-activating a tab reuses the cached document; it is revalidated at most every 5 minutes while the tab is visible. |
+| Cache | Runtime-side in-memory LRU of `Arc<CanvasDocument>` keyed by file id and Slack's edit timestamp. Re-activating a tab reuses the cached document; it is revalidated at most every 5 minutes while the tab is visible. The GTK side keeps only the widget tree of the shown canvas. |
 
 ## Requirements
 
 1. **Tab model.** `SlackConversation::canvas_tabs() -> Vec<CanvasTab>` parses `properties.tabs` (type canvas: tab id, label, `data.file_id`) with the `properties.canvas` fallback. Pure, derived per call, never persisted or sent to Slack.
-2. **Tab strip.** Shown only when `canvas_tabs()` is non-empty. Updates when a `WorkspacePatch` changes the visible conversation's properties (through the existing `MAIN` invalidation), not only on conversation select. If the active canvas tab disappears, the view falls back to Messages.
-3. **Canvas loading.** A runtime command loads one canvas: `files.info` for metadata (title, permalink, edit timestamp), then the authenticated canvas content download, then conversion to a `MessageDocument`, all off the GTK thread. The window receives a `RuntimeEvent` with the document or a typed failure.
-4. **Rendering.** The canvas document renders through the existing `timeline_document_widget` path inside a scrolled view. Supported: headings, paragraphs, bold/italic/strike/code, links, user/channel mentions, bullet/numbered/check lists (checkboxes read-only), quotes, code blocks, dividers, tables, images (through the existing asset pipeline). Unknown elements degrade to their text content, never dropped silently.
+2. **Tab strip.** Shown only when `canvas_tabs()` is non-empty. Updates when a `WorkspacePatch` changes the visible conversation's properties (through `UiInvalidations::CANVAS`), not only on conversation select. If the active canvas tab disappears, the view falls back to Messages.
+3. **Canvas loading.** A runtime command loads one canvas: `files.info` for metadata (title, permalink, edit timestamp), then the authenticated canvas content download, then conversion to a `CanvasDocument`, all off the GTK thread. The window receives a `RuntimeEvent` with an `Arc<CanvasDocument>` or a typed failure.
+4. **Rendering.** A dedicated canvas renderer builds native widgets from the `CanvasDocument` inside a scrolled view, reusing the inline text (`cached_mrkdwn_widget`, `MarkupStyle`) and media (`timeline_media`) helpers. Supported: headings, paragraphs, bold/italic/strike/code, links, user/channel mentions, bullet/numbered/check lists (checkboxes read-only), quotes, code blocks, dividers, tables, images (through the existing asset pipeline). Unknown elements degrade to their text content, never dropped silently.
 5. **Canvas view chrome.** Title, "Edited <relative time>", a reload button, and **Open in Slack** (opens `permalink` through `launch_external_uri`). States: loading, loaded, failed (message plus retry and Open in Slack), no access.
 6. **Links.** External links open through `launch_external_uri`; Slack links go through the existing Slack link handler (in-app when possible).
 7. **Realtime.** A `file_change` (or equivalent) event for a canvas whose tab is visible marks it stale and reloads it; for a hidden tab it only marks the cache entry stale.
