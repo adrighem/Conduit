@@ -1682,6 +1682,7 @@ fn cached_bootstrap_publishes_one_typed_patch_and_keeps_other_projections() {
                 Arc::new(Mutex::new(ReadFlusherQueue::new())),
                 Arc::new(Notify::new()),
             ),
+            canvas: CanvasLoader::new(),
             scheduler: Arc::new(Mutex::new(SyncScheduler::new(
                 SchedulerConfig::new(256, 8, 5).unwrap(),
             ))),
@@ -1822,6 +1823,7 @@ fn cached_bootstrap_admission_preserves_opened_conversations_for_empty_and_nonem
                     Arc::new(Mutex::new(ReadFlusherQueue::new())),
                     Arc::new(Notify::new()),
                 ),
+                canvas: CanvasLoader::new(),
                 scheduler: Arc::new(Mutex::new(SyncScheduler::new(
                     SchedulerConfig::new(256, 8, 5).unwrap(),
                 ))),
@@ -7406,6 +7408,7 @@ fn connected_attention_update_changes_runtime_and_coordinator_together() {
             Arc::new(Mutex::new(ReadFlusherQueue::new())),
             Arc::new(Notify::new()),
         ),
+        canvas: CanvasLoader::new(),
         scheduler: Arc::new(Mutex::new(SyncScheduler::new(
             SchedulerConfig::new(256, 8, 5).unwrap(),
         ))),
@@ -7775,6 +7778,9 @@ fn expected_runtime_admission(command: &RuntimeCommand) -> RuntimeAdmissionPolic
         RuntimeCommand::LoadChannelInfo { channel_id } => RuntimeAdmissionPolicy::coalescible(
             RuntimeAdmissionKey::ChannelInfo(OpaqueAdmissionTarget::digest(&[channel_id])),
         ),
+        RuntimeCommand::LoadCanvas { file_id, .. } => RuntimeAdmissionPolicy::coalescible(
+            RuntimeAdmissionKey::Canvas(OpaqueAdmissionTarget::digest(&[file_id])),
+        ),
         RuntimeCommand::LoadImageAsset { key, .. } => RuntimeAdmissionPolicy::coalescible(
             RuntimeAdmissionKey::ImageAsset(OpaqueAdmissionTarget::digest(&[key])),
         ),
@@ -7847,6 +7853,7 @@ fn expected_legacy_scheduling(
         | RuntimeCommand::JoinConversation { .. }
         | RuntimeCommand::LoadConversationDetails { .. }
         | RuntimeCommand::OpenDirectMessage { .. }
+        | RuntimeCommand::LoadCanvas { .. }
         | RuntimeCommand::ResolveMessagePermalink { .. } => {
             (true, None, RuntimeTaskLane::Interactive)
         }
@@ -8655,6 +8662,7 @@ fn test_interactive_runtime_connection(
             Arc::new(Mutex::new(ReadFlusherQueue::new())),
             Arc::new(Notify::new()),
         ),
+        canvas: CanvasLoader::new(),
         scheduler: Arc::new(Mutex::new(SyncScheduler::new(
             SchedulerConfig::new(256, 8, 5).unwrap(),
         ))),
@@ -12325,6 +12333,7 @@ fn test_runtime_connection() -> RuntimeConnection {
         team_id: Some("T1".to_string()),
         huddles,
         read_flusher,
+        canvas: CanvasLoader::new(),
         scheduler: Arc::new(Mutex::new(SyncScheduler::new(
             SchedulerConfig::new(256, 8, 5).unwrap(),
         ))),

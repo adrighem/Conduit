@@ -57,6 +57,10 @@ pub enum SocketModeEvent {
         channel_id: String,
         ts: String,
     },
+    /// `file_change` or `file_deleted`: a file, possibly a canvas, changed.
+    FileChanged {
+        file_id: String,
+    },
     /// `thread_marked`: a thread was read from another client.
     ThreadMarked {
         channel_id: String,
@@ -379,6 +383,7 @@ fn socket_event_from_event(event: &Value) -> Option<SocketModeEvent> {
             conversation_marked_event(event)
         }
         "thread_marked" => thread_marked_event(event),
+        "file_change" | "file_deleted" => file_changed_event(event),
         _ => None,
     }
 }
@@ -467,6 +472,13 @@ fn conversation_marked_event(event: &Value) -> Option<SocketModeEvent> {
         channel_id: non_empty_str(event, "channel")?.to_string(),
         ts: non_empty_str(event, "ts")?.to_string(),
     })
+}
+
+fn file_changed_event(event: &Value) -> Option<SocketModeEvent> {
+    let file_id = non_empty_str(event, "file_id")
+        .or_else(|| non_empty_str(event.get("file")?, "id"))?
+        .to_string();
+    Some(SocketModeEvent::FileChanged { file_id })
 }
 
 fn thread_marked_event(event: &Value) -> Option<SocketModeEvent> {
@@ -985,6 +997,30 @@ mod tests {
                 item_user: Some("U999".into()),
                 added: true,
             }))
+        );
+    }
+
+    #[test]
+    fn file_change_events_parse_with_either_file_id_shape() {
+        let expected = Some(SocketModeEvent::FileChanged {
+            file_id: "F1".to_string(),
+        });
+        for event in [
+            serde_json::json!({"type": "file_change", "file_id": "F1", "file": {"id": "F1"}}),
+            serde_json::json!({"type": "file_change", "file": {"id": "F1"}}),
+            serde_json::json!({"type": "file_deleted", "file_id": "F1"}),
+        ] {
+            assert_eq!(socket_event_from_rtm(&event), expected, "{event}");
+        }
+        assert_eq!(
+            socket_event_from_payload(&payload(
+                serde_json::json!({"type": "file_change", "file_id": "F1"})
+            )),
+            expected
+        );
+        assert_eq!(
+            socket_event_from_rtm(&serde_json::json!({"type": "file_change", "file_id": " "})),
+            None
         );
     }
 

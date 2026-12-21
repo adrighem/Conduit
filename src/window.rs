@@ -8633,6 +8633,11 @@ impl ConduitWindow {
                     }
                 }
             }
+            RuntimeEventKind::CanvasLoaded { .. }
+            | RuntimeEventKind::CanvasFailed { .. }
+            | RuntimeEventKind::CanvasStale { .. } => {
+                // Wired in canvas tabs Phase 4.
+            }
             RuntimeEventKind::FileUploaded(name) => {
                 let upload_target = match &meta.context.target {
                     RuntimeTarget::Upload {

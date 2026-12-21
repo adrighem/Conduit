@@ -3515,5 +3515,10 @@ fn thread_replies_in_history_order(mut messages: Vec<SlackMessage>) -> Vec<Slack
     messages
 }
 
+mod canvas;
+pub(crate) use canvas::CanvasInfo;
+#[cfg(test)]
+pub(crate) use canvas::MAX_CANVAS_BYTES;
+
 #[cfg(test)]
 mod tests;
