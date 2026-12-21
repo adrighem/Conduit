@@ -3111,6 +3111,11 @@ fn window_template_preserves_adaptive_and_accessible_boundaries() {
         "GtkSwitch\" id=\"sidebar_unread_filter_switch",
         "Show Only Unread Conversations",
         "GtkLabel\" id=\"message_status_label",
+        "AdwToggleGroup\" id=\"conversation_tab_bar",
+        "GtkStack\" id=\"conversation_view_stack",
+        "<property name=\"name\">canvas</property>",
+        "GtkStack\" id=\"canvas_state_stack",
+        "AdwStatusPage\" id=\"canvas_status_page",
     ] {
         assert!(
             template.contains(required),
@@ -5135,6 +5140,41 @@ mod graphical {
             let resource = gio::Resource::load(&target).expect("load compiled test gresource");
             let _ = std::fs::remove_file(&target);
             gio::resources_register(&resource);
+        });
+    }
+
+    #[test]
+    fn conversation_view_stack_opens_on_messages_with_the_tab_bar_hidden() {
+        run_gtk_test(|| {
+            crate::http_client::ensure_tls_crypto_provider();
+            ensure_test_window_resources();
+            let _ = adw::init();
+            sourceview5::init();
+
+            let window = glib::Object::new::<ConduitWindow>();
+            let imp = window.imp();
+            let stack = imp.conversation_view_stack.get();
+            assert_eq!(stack.visible_child_name().as_deref(), Some("messages"));
+            assert!(stack.child_by_name("canvas").is_some());
+            assert!(!imp.conversation_tab_bar.is_visible());
+            // The timeline and composer live on the messages page, so they
+            // hide together with it.
+            let messages = stack.child_by_name("messages").expect("the messages page");
+            assert!(imp.message_pane.is_ancestor(&stack));
+            assert_eq!(
+                imp.message_pane.upcast_ref::<gtk::Widget>(),
+                &messages,
+                "the existing message pane is the messages page"
+            );
+            let state = imp.canvas_state_stack.get();
+            assert!(state.child_by_name("document").is_some());
+            assert!(state.child_by_name("status").is_some());
+            assert!(imp.canvas_scroller.is_ancestor(&state));
+            assert!(imp
+                .canvas_document_box
+                .is_ancestor(&imp.canvas_scroller.get()));
+            assert!(imp.canvas_status_page.is_ancestor(&state));
+            window.destroy();
         });
     }
 

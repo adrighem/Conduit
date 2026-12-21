@@ -2,9 +2,10 @@
 //!
 //! Slack serves a canvas as Quip flavoured HTML. [`convert::convert`] turns
 //! that HTML into a [`CanvasDocument`], a small page model (headings, nested
-//! task lists, tables, images) that a later phase renders with native
-//! widgets. Everything here is pure and GTK free, so it can run on the
-//! runtime worker. Documents are never persisted, hence no serde derives.
+//! task lists, tables, images) that `render` turns into native widgets on the
+//! GTK thread. Everything except `render*` is pure and GTK free, so it can run
+//! on the runtime worker. Documents are never persisted, hence no serde
+//! derives.
 
 // Removed when the canvas view is wired in: nothing outside the tests calls
 // this module yet.
@@ -16,11 +17,16 @@ mod document;
 mod error;
 mod html;
 mod inline;
+mod render;
+mod render_blocks;
+mod render_markup;
 
 #[cfg(test)]
 mod cache_tests;
 #[cfg(test)]
 mod html_tests;
+#[cfg(test)]
+mod render_tests;
 #[cfg(test)]
 mod tests;
 
@@ -38,3 +44,5 @@ pub(crate) use document::{
 };
 #[allow(unused_imports)]
 pub use error::CanvasError;
+#[allow(unused_imports)]
+pub(crate) use render::{render_document, CanvasRender, LinkHandler};

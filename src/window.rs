@@ -402,6 +402,26 @@ mod imp {
         #[template_child]
         pub message_pane: TemplateChild<gtk::Box>,
         #[template_child]
+        pub conversation_tab_bar: TemplateChild<adw::ToggleGroup>,
+        #[template_child]
+        pub conversation_view_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub canvas_title: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub canvas_edited_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub canvas_reload_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub canvas_open_in_slack_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub canvas_scroller: TemplateChild<gtk::ScrolledWindow>,
+        #[template_child]
+        pub canvas_document_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub canvas_state_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub canvas_status_page: TemplateChild<adw::StatusPage>,
+        #[template_child]
         pub message_view_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub message_composer: TemplateChild<gtk::Box>,
