@@ -377,4 +377,14 @@ mod graphical {
             assert!(rendered.image_keys().is_empty());
         });
     }
+
+    #[test]
+    fn a_truncated_canvas_ends_with_a_dim_notice() {
+        run_gtk_test(|| {
+            let rendered = render(&"<p>line</p>".repeat(6_000));
+            let last = labels(&rendered).pop().expect("the notice");
+            assert!(last.has_css_class("dim-label"));
+            assert!(last.text().contains("Canvas truncated"));
+        });
+    }
 }

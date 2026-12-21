@@ -3,6 +3,13 @@
 //! Containers without meaning of their own (`div`, flexbox columns, unknown
 //! block elements) are flattened into document order. Unknown elements keep
 //! their text content.
+//!
+//! The GTK thread builds a widget per block, so a document is capped: past
+//! [`MAX_BLOCKS`] blocks (list items and table cells count),
+//! [`MAX_TABLE_ROWS`] rows or [`MAX_TABLE_COLUMNS`] columns the rest is left
+//! out and the document ends with [`CanvasNode::Truncated`].
+
+use std::cell::Cell;
 
 use super::document::{
     CanvasDocument, CanvasImage, CanvasInline, CanvasList, CanvasListItem, CanvasNode, CanvasTable,
@@ -11,31 +18,73 @@ use super::document::{
 use super::html::{self, Element, Node};
 use super::inline;
 
+/// Most blocks one canvas converts to, nested ones included.
+pub(super) const MAX_BLOCKS: usize = 5_000;
+/// Most rows kept per table.
+pub(super) const MAX_TABLE_ROWS: usize = 500;
+/// Most cells kept per table row.
+pub(super) const MAX_TABLE_COLUMNS: usize = 50;
+
 /// Converts a canvas download. A 0 byte body gives an empty document.
 pub(crate) fn convert(html: &str) -> CanvasDocument {
-    CanvasDocument {
-        nodes: blocks(&html::parse(html)),
+    let budget = Budget::default();
+    let mut nodes = blocks(&html::parse(html), &budget);
+    if budget.truncated.get() {
+        nodes.push(CanvasNode::Truncated);
+    }
+    CanvasDocument { nodes }
+}
+
+/// The blocks left to convert, and whether a cap dropped content.
+#[derive(Default)]
+struct Budget {
+    used: Cell<usize>,
+    truncated: Cell<bool>,
+}
+
+impl Budget {
+    /// Takes one block; false (and truncated) once the document is full.
+    fn take(&self) -> bool {
+        if self.used.get() >= MAX_BLOCKS {
+            self.truncated.set(true);
+            return false;
+        }
+        self.used.set(self.used.get() + 1);
+        true
+    }
+
+    fn full(&self) -> bool {
+        self.used.get() >= MAX_BLOCKS
     }
 }
 
-fn blocks(nodes: &[Node]) -> Vec<CanvasNode> {
-    let mut builder = BlockBuilder::default();
+fn blocks(nodes: &[Node], budget: &Budget) -> Vec<CanvasNode> {
+    let mut builder = BlockBuilder {
+        budget,
+        out: Vec::new(),
+        pending: Vec::new(),
+        extend_code: false,
+    };
     for node in nodes {
+        if budget.full() {
+            budget.truncated.set(true);
+            break;
+        }
         builder.node(node);
     }
     builder.finish()
 }
 
 /// Collects blocks; loose inline content between blocks becomes paragraphs.
-#[derive(Default)]
-struct BlockBuilder {
+struct BlockBuilder<'a> {
+    budget: &'a Budget,
     out: Vec<CanvasNode>,
     pending: Vec<CanvasInline>,
     /// The last node is a code block that another `p.prettyprint` extends.
     extend_code: bool,
 }
 
-impl BlockBuilder {
+impl BlockBuilder<'_> {
     fn finish(mut self) -> Vec<CanvasNode> {
         self.flush();
         self.out
@@ -43,7 +92,7 @@ impl BlockBuilder {
 
     fn flush(&mut self) {
         let inlines = std::mem::take(&mut self.pending);
-        if !inline::is_blank(&inlines) {
+        if !inline::is_blank(&inlines) && self.budget.take() {
             self.out.push(CanvasNode::Paragraph {
                 inlines,
                 placeholder: false,
@@ -51,9 +100,19 @@ impl BlockBuilder {
         }
     }
 
+    /// Takes a container's block before its content uses the budget, so a
+    /// full document drops the container instead of its last children.
+    fn reserve(&mut self) -> bool {
+        self.flush();
+        self.extend_code = false;
+        self.budget.take()
+    }
+
     fn push(&mut self, node: CanvasNode) {
         self.flush();
-        self.out.push(node);
+        if self.budget.take() {
+            self.out.push(node);
+        }
         self.extend_code = false;
     }
 
@@ -75,8 +134,12 @@ impl BlockBuilder {
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.heading(element),
             "p" => self.paragraph(element),
             "hr" => self.push(CanvasNode::Divider),
-            "blockquote" => self.push(CanvasNode::Quote(blocks(&element.children))),
-            "table" => self.push(CanvasNode::Table(table(element))),
+            "blockquote" if self.reserve() => {
+                let quoted = blocks(&element.children, self.budget);
+                self.out.push(CanvasNode::Quote(quoted));
+            }
+            "blockquote" => {}
+            "table" => self.table(element),
             "ul" => self.push_list(element, ListKind::Bullet),
             "ol" => self.push_list(element, ListKind::Numbered),
             "img" if !element.has_attr("data-is-slack") => self.image(element, None),
@@ -90,7 +153,8 @@ impl BlockBuilder {
     fn container(&mut self, children: &[Node]) {
         self.flush();
         self.extend_code = false;
-        self.out.extend(blocks(children));
+        let nested = blocks(children, self.budget);
+        self.out.extend(nested);
     }
 
     fn heading(&mut self, element: &Element) {
@@ -174,8 +238,28 @@ impl BlockBuilder {
         } else {
             default_kind
         };
-        let items = list_items(&element.children);
-        self.push(CanvasNode::List(CanvasList { kind, items }));
+        if self.reserve() {
+            let items = list_items(&element.children, self.budget);
+            self.out.push(CanvasNode::List(CanvasList { kind, items }));
+        }
+    }
+
+    /// A table, then the text of anything in it that is not a row or cell,
+    /// so unknown markup still reads.
+    fn table(&mut self, element: &Element) {
+        if !self.reserve() {
+            return;
+        }
+        let mut table = TableBuilder {
+            budget: self.budget,
+            rows: Vec::new(),
+            loose: String::new(),
+        };
+        table.rows(&element.children);
+        let loose = table.loose.trim().to_string();
+        self.out
+            .push(CanvasNode::Table(CanvasTable { rows: table.rows }));
+        self.push_caption_only(loose);
     }
 
     /// A block image wrapper. Returns false when it holds no `img`.
@@ -218,7 +302,8 @@ impl BlockBuilder {
         }));
     }
 
-    /// An image without a source still shows its caption.
+    /// An image without a source still shows its caption (and loose table
+    /// text its text).
     fn push_caption_only(&mut self, caption: String) {
         if caption.is_empty() {
             return;
@@ -278,13 +363,19 @@ fn contains_block(element: &Element) -> bool {
 
 /// Items of a `ul`. Slack nests a list as a sibling `ul` after the parent
 /// `li`; it becomes that item's children. A `ul` inside an `li` works too.
-fn list_items(children: &[Node]) -> Vec<CanvasListItem> {
+/// Each item takes a block from `budget`; the list stops when it runs out.
+fn list_items(children: &[Node], budget: &Budget) -> Vec<CanvasListItem> {
     let mut items: Vec<CanvasListItem> = Vec::new();
     for child in children {
         match child {
-            Node::Element(li) if li.name == "li" => items.push(list_item(li)),
+            Node::Element(li) if li.name == "li" => {
+                if !budget.take() {
+                    break;
+                }
+                items.push(list_item(li, budget));
+            }
             Node::Element(list) if is_list_tag(&list.name) => {
-                attach_nested(&mut items, list_items(&list.children));
+                attach_nested(&mut items, list_items(&list.children, budget));
             }
             Node::Text(text) if text.trim().is_empty() => {}
             other => {
@@ -295,6 +386,9 @@ fn list_items(children: &[Node]) -> Vec<CanvasListItem> {
                     &mut inlines,
                 );
                 if !inline::is_blank(&inlines) {
+                    if !budget.take() {
+                        break;
+                    }
                     items.push(plain_item(inlines));
                 }
             }
@@ -325,13 +419,13 @@ fn plain_item(inlines: Vec<CanvasInline>) -> CanvasListItem {
     }
 }
 
-fn list_item(li: &Element) -> CanvasListItem {
+fn list_item(li: &Element, budget: &Budget) -> CanvasListItem {
     let mut inlines = Vec::new();
     let mut nested = Vec::new();
     for child in &li.children {
         match child {
             Node::Element(list) if is_list_tag(&list.name) => {
-                nested.extend(list_items(&list.children));
+                nested.extend(list_items(&list.children, budget));
             }
             other => inline::collect(
                 std::slice::from_ref(other),
@@ -348,36 +442,63 @@ fn list_item(li: &Element) -> CanvasListItem {
     }
 }
 
-fn table(element: &Element) -> CanvasTable {
-    let mut rows = Vec::new();
-    collect_rows(&element.children, &mut rows);
-    CanvasTable { rows }
+/// Rows and cells of one table, capped, plus the text of anything else.
+struct TableBuilder<'a> {
+    budget: &'a Budget,
+    rows: Vec<Vec<CanvasTableCell>>,
+    loose: String,
 }
 
-fn collect_rows(nodes: &[Node], rows: &mut Vec<Vec<CanvasTableCell>>) {
-    for node in nodes {
-        let Node::Element(element) = node else {
-            continue;
-        };
-        match element.name.as_str() {
-            "tr" => rows.push(cells(element)),
-            "thead" | "tbody" | "tfoot" => collect_rows(&element.children, rows),
-            _ => {}
+impl TableBuilder<'_> {
+    fn rows(&mut self, nodes: &[Node]) {
+        for node in nodes {
+            match node {
+                Node::Element(row) if row.name == "tr" => {
+                    if self.rows.len() >= MAX_TABLE_ROWS || self.budget.full() {
+                        self.budget.truncated.set(true);
+                        return;
+                    }
+                    let cells = self.cells(row);
+                    self.rows.push(cells);
+                }
+                Node::Element(group)
+                    if matches!(group.name.as_str(), "thead" | "tbody" | "tfoot") =>
+                {
+                    self.rows(&group.children);
+                }
+                other => self.keep_text(other),
+            }
         }
     }
-}
 
-fn cells(row: &Element) -> Vec<CanvasTableCell> {
-    row.children
-        .iter()
-        .filter_map(|node| match node {
-            Node::Element(cell) if matches!(cell.name.as_str(), "td" | "th") => {
-                Some(CanvasTableCell {
-                    header: cell.name == "th",
-                    blocks: blocks(&cell.children),
-                })
+    fn cells(&mut self, row: &Element) -> Vec<CanvasTableCell> {
+        let mut cells = Vec::new();
+        for node in &row.children {
+            match node {
+                Node::Element(cell) if matches!(cell.name.as_str(), "td" | "th") => {
+                    if cells.len() >= MAX_TABLE_COLUMNS || !self.budget.take() {
+                        self.budget.truncated.set(true);
+                        break;
+                    }
+                    cells.push(CanvasTableCell {
+                        header: cell.name == "th",
+                        blocks: blocks(&cell.children, self.budget),
+                    });
+                }
+                other => self.keep_text(other),
             }
-            _ => None,
-        })
-        .collect()
+        }
+        cells
+    }
+
+    fn keep_text(&mut self, node: &Node) {
+        let text = inline::text_content(std::slice::from_ref(node), " ");
+        let text = text.trim();
+        if !text.is_empty() {
+            if !self.loose.is_empty() {
+                self.loose.push(' ');
+            }
+            self.loose.push_str(text);
+        }
+    }
 }

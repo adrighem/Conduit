@@ -42,13 +42,26 @@ fn styled(element: &Element, outer: &InlineStyle) -> InlineStyle {
         "code" => style.code = true,
         "control" => style.entity = true,
         "lnk" | "a" => {
-            if let Some(href) = element.attr("href").filter(|href| !href.is_empty()) {
-                style.link = Some(href.to_string());
+            if let Some(href) = element.attr("href").and_then(safe_link) {
+                style.link = Some(href);
             }
         }
         _ => {}
     }
     style
+}
+
+/// Link schemes a canvas may open. Anything else (`file:`, `smb:`, custom
+/// URI handlers, relative or unparsable targets) reads as plain text, so a
+/// canvas cannot make a click launch a local handler.
+const LINK_SCHEMES: &[&str] = &["http", "https", "mailto"];
+
+/// `href` when it is an absolute URL with an allowed scheme.
+pub(super) fn safe_link(href: &str) -> Option<String> {
+    let url = url::Url::parse(href.trim()).ok()?;
+    LINK_SCHEMES
+        .contains(&url.scheme())
+        .then(|| href.trim().to_string())
 }
 
 fn push_text(out: &mut Vec<CanvasInline>, text: &str, style: &InlineStyle) {

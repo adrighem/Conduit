@@ -2,14 +2,15 @@
 //! see the Wire Format section of the canvas tabs spec.
 
 /// A converted canvas: blocks in reading order (columns are stacked).
+/// `pub` only because the `pub` `RuntimeEventKind` carries it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CanvasDocument {
-    pub nodes: Vec<CanvasNode>,
+    pub(crate) nodes: Vec<CanvasNode>,
 }
 
 impl CanvasDocument {
     /// True when there is nothing to show: no nodes, or only blank lines.
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.nodes
             .iter()
             .all(|node| matches!(node, CanvasNode::BlankLine))
@@ -17,7 +18,7 @@ impl CanvasDocument {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum CanvasNode {
+pub(crate) enum CanvasNode {
     /// `h1` to `h3` (deeper headings clamp to 3). `placeholder` marks Slack's
     /// template text (`class="default-content"`) so the UI can dim it.
     Heading {
@@ -43,16 +44,18 @@ pub enum CanvasNode {
     List(CanvasList),
     Image(CanvasImage),
     Table(CanvasTable),
+    /// Conversion stopped at a size cap; the rest is only in Slack.
+    Truncated,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChipKind {
+pub(crate) enum ChipKind {
     File,
     Link,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListKind {
+pub(crate) enum ListKind {
     /// `data-section-style="5"`.
     Bullet,
     /// `data-section-style="6"`.
@@ -62,43 +65,43 @@ pub enum ListKind {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct CanvasList {
-    pub kind: ListKind,
-    pub items: Vec<CanvasListItem>,
+pub(crate) struct CanvasList {
+    pub(crate) kind: ListKind,
+    pub(crate) items: Vec<CanvasListItem>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct CanvasListItem {
-    pub inlines: Vec<CanvasInline>,
+pub(crate) struct CanvasListItem {
+    pub(crate) inlines: Vec<CanvasInline>,
     /// `li.checked`; only meaningful for check lists.
-    pub checked: bool,
+    pub(crate) checked: bool,
     /// Nested items (same kind as the parent list).
-    pub children: Vec<CanvasListItem>,
+    pub(crate) children: Vec<CanvasListItem>,
 }
 
 /// A block image (`div[data-section-style="11"] > img`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CanvasImage {
-    pub src: String,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    pub caption: String,
+pub(crate) struct CanvasImage {
+    pub(crate) src: String,
+    pub(crate) width: Option<u32>,
+    pub(crate) height: Option<u32>,
+    pub(crate) caption: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct CanvasTable {
-    pub rows: Vec<Vec<CanvasTableCell>>,
+pub(crate) struct CanvasTable {
+    pub(crate) rows: Vec<Vec<CanvasTableCell>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct CanvasTableCell {
+pub(crate) struct CanvasTableCell {
     /// A `th` cell.
-    pub header: bool,
-    pub blocks: Vec<CanvasNode>,
+    pub(crate) header: bool,
+    pub(crate) blocks: Vec<CanvasNode>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum CanvasInline {
+pub(crate) enum CanvasInline {
     Text {
         text: String,
         style: InlineStyle,
@@ -112,15 +115,15 @@ pub enum CanvasInline {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InlineStyle {
-    pub bold: bool,
-    pub italic: bool,
-    pub underline: bool,
-    pub strike: bool,
-    pub code: bool,
+pub(crate) struct InlineStyle {
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) underline: bool,
+    pub(crate) strike: bool,
+    pub(crate) code: bool,
     /// `lnk[href]`.
-    pub link: Option<String>,
+    pub(crate) link: Option<String>,
     /// Text of a Slack entity (`control`, e.g. a mention). Text only: Slack
     /// sends neither an id nor an href for it.
-    pub entity: bool,
+    pub(crate) entity: bool,
 }

@@ -1,6 +1,7 @@
 //! Block level canvas widgets: quotes, code, chips, lists and tables.
 
 use adw::prelude::*;
+use gettextrs::gettext;
 use gtk::{Box, Grid, Label, Orientation};
 
 use super::document::{CanvasList, CanvasListItem, CanvasNode, CanvasTable, ChipKind, ListKind};
@@ -19,6 +20,17 @@ impl Renderer {
             self.node(node, &quote, flow);
         }
         target.append(&quote);
+    }
+
+    /// Where conversion stopped at a size cap.
+    pub(super) fn truncated(&self, target: &Box) {
+        let label = Label::new(Some(&gettext(
+            "Canvas truncated, open in Slack for the rest",
+        )));
+        label.set_wrap(true);
+        label.set_xalign(0.0);
+        label.add_css_class("dim-label");
+        target.append(&label);
     }
 
     pub(super) fn code_block(&self, code: &str, target: &Box) {

@@ -31,24 +31,24 @@ pub(super) enum Node {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Element {
-    pub name: String,
-    pub attrs: Vec<(String, String)>,
-    pub children: Vec<Node>,
+    pub(super) name: String,
+    pub(super) attrs: Vec<(String, String)>,
+    pub(super) children: Vec<Node>,
 }
 
 impl Element {
-    pub fn attr(&self, name: &str) -> Option<&str> {
+    pub(super) fn attr(&self, name: &str) -> Option<&str> {
         self.attrs
             .iter()
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.as_str())
     }
 
-    pub fn has_attr(&self, name: &str) -> bool {
+    pub(super) fn has_attr(&self, name: &str) -> bool {
         self.attr(name).is_some()
     }
 
-    pub fn has_class(&self, class: &str) -> bool {
+    pub(super) fn has_class(&self, class: &str) -> bool {
         self.attr("class")
             .is_some_and(|value| value.split_whitespace().any(|part| part == class))
     }
@@ -177,13 +177,27 @@ fn read_start_tag(input: &str, pos: usize, tokens: &mut Vec<Token>) -> usize {
 
 /// Script and style bodies are raw text up to their closing tag.
 fn read_raw_text(input: &str, start: usize, name: &str, tokens: &mut Vec<Token>) -> usize {
-    let closing = format!("</{name}");
-    let lower = input[start..].to_ascii_lowercase();
-    let end = lower.find(&closing).map_or(input.len(), |at| start + at);
+    let end = find_closing_tag(&input[start..], name).map_or(input.len(), |at| start + at);
     if end > start {
         tokens.push(Token::Text(input[start..end].to_string()));
     }
     end
+}
+
+/// Offset of the first `</name` in `text`, ignoring ASCII case, without
+/// copying `text` (a lowercased copy per tag made many tags quadratic).
+fn find_closing_tag(text: &str, name: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    while let Some(offset) = text[from..].find("</") {
+        let at = from + offset;
+        let tag = &bytes[at + 2..];
+        if tag.len() >= name.len() && tag[..name.len()].eq_ignore_ascii_case(name.as_bytes()) {
+            return Some(at);
+        }
+        from = at + 2;
+    }
+    None
 }
 
 fn is_tag_name_end(byte: u8) -> bool {

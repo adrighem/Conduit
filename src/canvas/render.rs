@@ -7,6 +7,7 @@
 //! [`CanvasRender::set_texture`].
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -40,13 +41,12 @@ impl CanvasRender {
     /// Every distinct image source in reading order: the keys the caller
     /// should request as assets.
     pub(crate) fn image_keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> = Vec::new();
-        for slot in &self.slots {
-            if !keys.contains(&slot.key) {
-                keys.push(slot.key.clone());
-            }
-        }
-        keys
+        let mut seen: HashSet<&str> = HashSet::new();
+        self.slots
+            .iter()
+            .filter(|slot| seen.insert(slot.key.as_str()))
+            .map(|slot| slot.key.clone())
+            .collect()
     }
 
     /// Shows `texture` in every slot waiting for `key`; returns how many.
@@ -132,6 +132,7 @@ impl Renderer {
             CanvasNode::List(list) => target.append(&self.list(list, flow)),
             CanvasNode::Image(image) => self.block_image(image, target),
             CanvasNode::Table(table) => self.table(table, target),
+            CanvasNode::Truncated => self.truncated(target),
         }
     }
 

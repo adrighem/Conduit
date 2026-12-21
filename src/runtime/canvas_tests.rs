@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use tiny_http::{Header, Response, Server};
 
 use super::*;
-use crate::canvas::CanvasClock;
+use crate::canvas::{CanvasClock, CanvasPlan};
 use crate::models::StoredToken;
 use crate::runtime::RuntimeTaskLane;
 use crate::runtime_mailbox::{OperationContext, RuntimeCommand, RuntimeOperation, RuntimeTarget};
@@ -297,10 +297,94 @@ fn file_change_marks_a_cached_canvas_stale_and_the_next_load_refetches() {
         Some(RuntimeEventKind::CanvasStale { file_id }) if file_id == "F1"
     ));
     assert_eq!(slack.calls(), (1, 1));
+    // Revalidated: the edit timestamp did not move, so no download.
     run(loader.load(&api, "F1", false)).unwrap();
-    assert_eq!(slack.calls(), (2, 2));
+    assert_eq!(slack.calls(), (2, 1));
     run(loader.load(&api, "F1", false)).unwrap();
-    assert_eq!(slack.calls(), (2, 2));
+    assert_eq!(slack.calls(), (2, 1));
+    loader.observe_event(&file_changed("F1"));
+    slack.edit(101, "<h2>New</h2>");
+    let edited = run(loader.load(&api, "F1", false)).unwrap();
+    assert_eq!(edited.edited, Some(101));
+    assert_eq!(slack.calls(), (3, 2));
+}
+
+/// A source whose canvas is edited elsewhere while the load runs: the
+/// realtime change arrives during `files.info` or during the download.
+struct EditedMidLoad<'a> {
+    loader: &'a CanvasLoader,
+    during_download: bool,
+    events: Mutex<Vec<Option<RuntimeEventKind>>>,
+}
+
+impl EditedMidLoad<'_> {
+    fn change(&self) {
+        let event = self.loader.observe_event(&file_changed("F1"));
+        self.events.lock().unwrap().push(event);
+    }
+}
+
+impl CanvasSource for EditedMidLoad<'_> {
+    fn info(&self, _: &str) -> impl Future<Output = Result<CanvasInfo, CanvasError>> + Send {
+        if !self.during_download {
+            self.change();
+        }
+        std::future::ready(Ok(CanvasInfo {
+            title: "Plan".to_string(),
+            permalink: None,
+            edited: Some(100),
+            url_private: "https://files.slack.com/F1".to_string(),
+        }))
+    }
+
+    fn download(&self, _: &str) -> impl Future<Output = Result<Vec<u8>, CanvasError>> + Send {
+        if self.during_download {
+            self.change();
+        }
+        std::future::ready(Ok(BODY.as_bytes().to_vec()))
+    }
+}
+
+fn planned(loader: &CanvasLoader) -> CanvasPlan {
+    let mut cache = loader.lock_cache();
+    let now = cache.now();
+    cache.plan("F1", false, now)
+}
+
+#[test]
+fn change_during_a_first_load_is_reported_and_keeps_the_result_stale() {
+    let loader = FakeClock::new().loader();
+    let source = EditedMidLoad {
+        loader: &loader,
+        during_download: true,
+        events: Mutex::default(),
+    };
+    run(loader.load(&source, "F1", false)).unwrap();
+    assert!(matches!(
+        source.events.lock().unwrap().as_slice(),
+        [Some(RuntimeEventKind::CanvasStale { file_id })] if file_id == "F1"
+    ));
+    assert!(matches!(planned(&loader), CanvasPlan::Revalidate(_)));
+}
+
+#[test]
+fn change_during_a_revalidation_is_not_lost() {
+    let loader = FakeClock::new().loader();
+    let source = EditedMidLoad {
+        loader: &loader,
+        during_download: true,
+        events: Mutex::default(),
+    };
+    run(loader.load(&source, "F1", false)).unwrap();
+    let source = EditedMidLoad {
+        during_download: false,
+        ..source
+    };
+    // The first load left the entry stale; this revalidation renews it,
+    // but a change arrived while it ran.
+    run(loader.load(&source, "F1", false)).unwrap();
+    assert_eq!(source.events.lock().unwrap().len(), 2);
+    assert!(matches!(planned(&loader), CanvasPlan::Revalidate(_)));
 }
 
 #[test]
@@ -348,11 +432,44 @@ fn content_failures_map_to_typed_errors() {
         run(loader.load(&api, "F1", false)).unwrap_err(),
         CanvasError::TooLarge
     );
-    slack.serve(200, vec![0xff, 0xfe]);
-    assert!(matches!(
-        run(loader.load(&api, "F1", false)).unwrap_err(),
-        CanvasError::Other(_)
-    ));
+}
+
+#[test]
+fn invalid_utf8_bytes_degrade_instead_of_failing_the_canvas() {
+    let (slack, clock) = (MockSlack::start(), FakeClock::new());
+    let mut body = b"<h1>Pl".to_vec();
+    body.extend([0xff, 0xfe]);
+    body.extend(b"an</h1>");
+    slack.serve(200, body);
+    let snapshot = run(clock.loader().load(&slack.api(), "F1", false)).unwrap();
+    assert_eq!(
+        snapshot.document,
+        Arc::new(convert("<h1>Pl\u{fffd}\u{fffd}an</h1>"))
+    );
+}
+
+#[test]
+fn failed_reload_serves_the_cached_canvas_and_retries_next_time() {
+    let (slack, clock) = (MockSlack::start(), FakeClock::new());
+    let (loader, api) = (clock.loader(), slack.api());
+    run(async {
+        let first = loader.load(&api, "F1", false).await.unwrap();
+        clock.advance(301);
+        slack.fail_info(Some("internal_error"));
+        let served = loader.load(&api, "F1", false).await.unwrap();
+        assert!(Arc::ptr_eq(&first.document, &served.document));
+        slack.fail_info(None);
+        slack.edit(101, "<h2>New</h2>");
+        slack.serve(502, Vec::new());
+        let forced = loader.load(&api, "F1", true).await.unwrap();
+        assert!(Arc::ptr_eq(&first.document, &forced.document));
+        assert_eq!(slack.calls(), (3, 2));
+        // Still due: the next load asks Slack again and gets the edit.
+        slack.serve(200, b"<h2>New</h2>".to_vec());
+        let fresh = loader.load(&api, "F1", false).await.unwrap();
+        assert_eq!(fresh.edited, Some(101));
+        assert_eq!(slack.calls(), (4, 3));
+    });
 }
 
 #[test]

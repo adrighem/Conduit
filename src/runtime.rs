@@ -670,6 +670,22 @@ impl RuntimeCommand {
         }
     }
 
+    /// Called when this command replaces `queued` in a lane queue: keeps
+    /// what the replaced command asked for that this one would drop. A
+    /// queued forced canvas reload stays forced.
+    fn absorb_coalesced(&mut self, queued: &RuntimeCommand) {
+        if let (
+            Self::LoadCanvas { force, .. },
+            Self::LoadCanvas {
+                force: queued_force,
+                ..
+            },
+        ) = (self, queued)
+        {
+            *force |= *queued_force;
+        }
+    }
+
     pub fn supersedes_previous(&self) -> bool {
         self.descriptor().supersedes_previous
     }

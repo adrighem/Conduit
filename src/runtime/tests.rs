@@ -506,6 +506,32 @@ fn runtime_command_admission_coalesces_queued_work_with_latest_identity() {
 }
 
 #[test]
+fn coalesced_canvas_loads_keep_a_queued_force() {
+    let (sender, receiver) =
+        RuntimeCommandAdmission::channel(RuntimeCommandAdmissionConfig::uniform(2, 2));
+    let load = |request, force| {
+        let file_id = "F1".to_string();
+        admission_request(1, request, RuntimeCommand::LoadCanvas { file_id, force })
+    };
+    assert_eq!(
+        sender.send(load(1, true)),
+        RuntimeCommandAdmissionOutcome::Enqueued
+    );
+    assert_eq!(
+        sender.send(load(2, false)),
+        RuntimeCommandAdmissionOutcome::Coalesced
+    );
+    let queued = admission_test_runtime()
+        .block_on(receiver.recv_lane(RuntimeTaskLane::Interactive))
+        .expect("the coalesced load stays queued");
+    assert_eq!(queued.request.identity.request, RequestId::new(2));
+    assert!(matches!(
+        queued.request.command,
+        RuntimeCommand::LoadCanvas { force: true, .. }
+    ));
+}
+
+#[test]
 fn runtime_command_admission_keeps_one_latest_follow_up_for_in_flight_key() {
     let runtime = admission_test_runtime();
     runtime.block_on(async {

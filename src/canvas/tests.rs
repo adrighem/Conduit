@@ -1,4 +1,5 @@
 use super::convert;
+use super::convert::{MAX_BLOCKS, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS};
 use super::document::{
     CanvasDocument, CanvasImage, CanvasInline, CanvasList, CanvasListItem, CanvasNode,
     CanvasTableCell, ChipKind, InlineStyle, ListKind,
@@ -437,17 +438,48 @@ mod document {
     #[test]
     fn huge_tables_and_deep_nesting_convert() {
         let rows = "<tr><td><p>cell</p></td><td><p>cell</p></td></tr>".repeat(5_000);
-        let document = convert(&format!("<table>{rows}</table>"));
-        let CanvasNode::Table(table) = &document.nodes[0] else {
+        let document = convert(&format!("<table>{rows}</table><p>after</p>"));
+        let [CanvasNode::Table(table), CanvasNode::Paragraph { .. }, CanvasNode::Truncated] =
+            document.nodes.as_slice()
+        else {
+            panic!("expected a capped table, then the rest");
+        };
+        assert_eq!(table.rows.len(), MAX_TABLE_ROWS);
+        let wide = format!("<table><tr>{}</tr></table>", "<td>c</td>".repeat(80));
+        let CanvasNode::Table(table) = &convert(&wide).nodes[0] else {
             panic!("expected a table");
         };
-        assert_eq!(table.rows.len(), 5_000);
+        assert_eq!(table.rows[0].len(), MAX_TABLE_COLUMNS);
+
+        let paragraphs = convert(&"<p>line</p>".repeat(MAX_BLOCKS + 10)).nodes;
+        assert_eq!(paragraphs.len(), MAX_BLOCKS + 1);
+        assert_eq!(paragraphs.last(), Some(&CanvasNode::Truncated));
+        let exact = convert(&"<p>line</p>".repeat(MAX_BLOCKS)).nodes;
+        assert!(!exact.contains(&CanvasNode::Truncated));
+        let items = convert(&format!("<ul>{}</ul>", "<li>x</li>".repeat(MAX_BLOCKS * 2))).nodes;
+        let [CanvasNode::List(list), CanvasNode::Truncated] = items.as_slice() else {
+            panic!("expected a capped list");
+        };
+        assert_eq!(list.items.len(), MAX_BLOCKS - 1);
 
         let depth = 50_000;
         let nested = format!("{}deep{}", "<div>".repeat(depth), "</div>".repeat(depth));
         assert_eq!(convert(&nested).nodes, vec![paragraph(vec![plain("deep")])]);
         let lists = format!("{}x", "<ul><li>".repeat(depth));
         assert!(!convert(&lists).nodes.is_empty());
+    }
+
+    #[test]
+    fn stray_table_content_keeps_its_text() {
+        let document =
+            convert("<table><caption>Plan</caption><tr><td>a</td><span>loose</span></tr>x</table>");
+        let [CanvasNode::Table(table), CanvasNode::Paragraph { inlines, .. }] =
+            document.nodes.as_slice()
+        else {
+            panic!("expected the table and its loose text");
+        };
+        assert_eq!(table.rows[0].len(), 1);
+        assert_eq!(inlines, &vec![plain("Plan loose x")]);
     }
 
     #[test]

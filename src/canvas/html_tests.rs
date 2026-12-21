@@ -89,3 +89,53 @@ fn end_tag_closes_unclosed_children() {
     assert_eq!(forest.len(), 2);
     assert!(matches!(&forest[1], Node::Text(text) if text == "two"));
 }
+
+#[test]
+fn only_web_and_mail_links_stay_links() {
+    for href in [
+        "https://example.com/a?b=1",
+        "http://example.com",
+        "mailto:someone@example.com",
+        " HTTPS://example.com ",
+    ] {
+        assert!(inline::safe_link(href).is_some(), "{href}");
+    }
+    for href in [
+        "file:///etc/passwd",
+        "smb://server/share",
+        "javascript:alert(1)",
+        "steam://run/1",
+        "/relative/path",
+        "relative",
+        "",
+    ] {
+        assert_eq!(inline::safe_link(href), None, "{href}");
+    }
+    let document = super::convert(
+        r#"<p><lnk href="file:///etc/passwd">local</lnk> <a href="https://example.com">web</a></p>"#,
+    );
+    let super::CanvasDocument { nodes } = document;
+    let rendered = format!("{nodes:?}");
+    assert!(!rendered.contains("file://"));
+    assert!(rendered.contains("local"));
+    assert!(rendered.contains(r#"link: Some("https://example.com")"#));
+}
+
+#[test]
+fn many_script_tags_tokenize_in_linear_time() {
+    // Each tag once lowercased the rest of the input: quadratic.
+    let html = "<script>x</SCRIPT><style>y</style>".repeat(50_000);
+    let started = std::time::Instant::now();
+    let tokens = html::tokenize(&html);
+    assert_eq!(tokens.len(), 300_000);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(
+        html::tokenize("<style>a</sTyLe >b"),
+        vec![
+            start("style", &[], false),
+            Token::Text("a".to_string()),
+            Token::End("style".to_string()),
+            Token::Text("b".to_string()),
+        ]
+    );
+}
