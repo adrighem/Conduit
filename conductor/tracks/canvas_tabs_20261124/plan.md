@@ -68,8 +68,8 @@ No code in later phases starts before this phase is done.
 
 ## Phase 6: Docs and Verification
 
-- [ ] Task: `docs/slack-product-surfaces-design.md`: boundary allows read-only canvas rendering; native canvas editor stays deferred
-- [ ] Task: `README.md` limitations: canvases now read-only
-- [ ] Task: `AGENTS.md` Performance: canvas loads are lazy (tab activation only), runtime-side fetch, conversion and cache, `CANVAS` invalidation, perf guard names
-- [ ] Task: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, graphical suite under Xvfb
+- [x] Task: `docs/slack-product-surfaces-design.md`: boundary allows read-only canvas rendering; native canvas editor stays deferred
+- [x] Task: `README.md` limitations: canvases now read-only
+- [x] Task: `AGENTS.md` Performance: canvas loads are lazy (tab activation only), runtime-side fetch, conversion and cache, `CANVAS` invalidation, perf guard names
+- [x] Task: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, graphical suite under Xvfb
 - [ ] Task: Manual check with `cargo run -- --debug`: channel canvas, pinned canvas, DM canvas, failure (revoked access), `scope="performance"` lines unchanged for conversations without canvases
