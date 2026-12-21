@@ -68,35 +68,19 @@ fn fallback_canvas_url_uses_the_workspace_docs_path() {
     );
 }
 
-#[test]
-fn perf_guard_canvas_updates_queue_no_main() {
-    let changed = vec!["C1".to_string(), "C2".to_string()];
-    let visible = canvas_patch_invalidations(&changed, Some("C1"));
-    assert_eq!(visible, UiInvalidations::CANVAS);
-    assert!(!visible.contains(UiInvalidations::MAIN));
-    assert!(canvas_patch_invalidations(&changed, Some("C3")).is_empty());
-    assert!(canvas_patch_invalidations(&changed, None).is_empty());
-    // Nothing on the canvas paths may queue a timeline render.
-    for source in [
-        include_str!("canvas_tabs.rs"),
-        include_str!("../canvas/view.rs"),
-    ] {
-        assert!(!source.contains(&["UiInvalidations::", "MAIN"].concat()));
-        assert!(!source.contains("rerender_current_main_messages"));
-    }
-}
-
 mod graphical {
     use super::*;
+    use crate::models::SlackMessage;
     use crate::runtime::{OperationContext, RuntimeEventMeta};
-    use crate::timeline::tests::{pump, pump_until, run_gtk_test};
+    use crate::timeline::row::{TIMELINE_DAY_SEPARATOR_BUILDS, TIMELINE_MESSAGE_ROW_BUILDS};
+    use crate::timeline::tests::{pump, pump_until, run_gtk_test, try_pump_until};
     use crate::window::tests::graphical::ensure_test_window_resources;
 
-    const CANVAS_HTML: &str = "<div class=\"quip-canvas-content\">\
+    pub(super) const CANVAS_HTML: &str = "<div class=\"quip-canvas-content\">\
         <h1 id=\"temp:C:a\">Plan</h1>\
         <p id=\"temp:C:b\" class=\"line\">First step</p></div>";
 
-    fn conversation(id: &str, name: &str, tabs: serde_json::Value) -> SlackConversation {
+    pub(super) fn conversation(id: &str, name: &str, tabs: serde_json::Value) -> SlackConversation {
         serde_json::from_value(serde_json::json!({
             "id": id,
             "name": name,
@@ -106,14 +90,14 @@ mod graphical {
         .expect("test conversation")
     }
 
-    fn canvas_tab_json(id: &str, label: &str, file_id: &str) -> serde_json::Value {
+    pub(super) fn canvas_tab_json(id: &str, label: &str, file_id: &str) -> serde_json::Value {
         serde_json::json!({
             "id": id, "type": "canvas", "label": label,
             "data": {"file_id": file_id},
         })
     }
 
-    fn planning() -> SlackConversation {
+    pub(super) fn planning() -> SlackConversation {
         conversation(
             "C1",
             "planning",
@@ -125,17 +109,38 @@ mod graphical {
         )
     }
 
-    fn plain() -> SlackConversation {
+    pub(super) fn plain() -> SlackConversation {
         conversation("C2", "random", serde_json::json!([]))
     }
 
-    struct Fixture {
-        window: ConduitWindow,
-        session: crate::runtime::SessionId,
+    pub(super) struct Fixture {
+        pub(super) window: ConduitWindow,
+        pub(super) session: crate::runtime::SessionId,
+    }
+
+    /// `count` messages, newest first, one minute apart.
+    pub(super) fn history(count: usize) -> Vec<SlackMessage> {
+        (0..count)
+            .rev()
+            .map(|index| SlackMessage {
+                ts: format!("{}.000100", 1_700_000_000 + index * 60),
+                user: Some("UTEST".to_string()),
+                text: Some(format!("message {index} with a little text to render")),
+                ..Default::default()
+            })
+            .collect()
     }
 
     impl Fixture {
-        fn new(conversations: Vec<SlackConversation>) -> Self {
+        pub(super) fn new(conversations: Vec<SlackConversation>) -> Self {
+            Self::with_messages(conversations, 0)
+        }
+
+        /// A window whose every conversation holds `messages` messages.
+        pub(super) fn with_messages(
+            conversations: Vec<SlackConversation>,
+            messages: usize,
+        ) -> Self {
             crate::http_client::ensure_tls_crypto_provider();
             ensure_test_window_resources();
             let _ = adw::init();
@@ -163,7 +168,7 @@ mod graphical {
             for id in &ids {
                 window.imp().workspace.view.borrow_mut().apply_history(
                     id,
-                    Vec::new(),
+                    history(messages),
                     false,
                     None,
                     false,
@@ -178,24 +183,24 @@ mod graphical {
             fixture
         }
 
-        fn imp(&self) -> &imp::ConduitWindow {
+        pub(super) fn imp(&self) -> &imp::ConduitWindow {
             self.window.imp()
         }
 
-        fn settle(&self) {
+        pub(super) fn settle(&self) {
             pump_until(5000, || {
                 self.imp().pending_ui_invalidations.borrow().is_empty()
             });
             pump(20);
         }
 
-        fn select(&self, channel_id: &str) {
+        pub(super) fn select(&self, channel_id: &str) {
             self.window.select_conversation(channel_id, channel_id);
             self.settle();
         }
 
         /// `(file_id, force)` of every `LoadCanvas` sent since the last call.
-        fn canvas_loads(&self) -> Vec<(String, bool)> {
+        pub(super) fn canvas_loads(&self) -> Vec<(String, bool)> {
             self.imp()
                 .test_runtime
                 .borrow()
@@ -210,7 +215,47 @@ mod graphical {
                 .collect()
         }
 
-        fn toggle_labels(&self) -> Vec<String> {
+        pub(super) fn timeline(&self) -> crate::timeline_message_widget::NativeTimelineView {
+            self.imp()
+                .native_timeline_view
+                .borrow()
+                .clone()
+                .expect("main timeline")
+        }
+
+        /// Timeline widgets built and main re-renders so far, once the
+        /// timeline's own lazy layout has stopped building rows.
+        pub(super) fn timeline_work(&self) -> (usize, usize) {
+            let mut work = self.timeline_work_now();
+            loop {
+                pump(150);
+                let next = self.timeline_work_now();
+                if next == work {
+                    return work;
+                }
+                work = next;
+            }
+        }
+
+        pub(super) fn timeline_work_now(&self) -> (usize, usize) {
+            (
+                TIMELINE_MESSAGE_ROW_BUILDS.with(std::cell::Cell::get)
+                    + TIMELINE_DAY_SEPARATOR_BUILDS.with(std::cell::Cell::get),
+                self.imp().main_message_rerenders.get(),
+            )
+        }
+
+        /// The `LoadCanvas` commands sent once the first one shows up.
+        pub(super) fn wait_for_canvas_loads(&self) -> Vec<(String, bool)> {
+            let mut loads = Vec::new();
+            try_pump_until(3000, || {
+                loads.extend(self.canvas_loads());
+                !loads.is_empty()
+            });
+            loads
+        }
+
+        pub(super) fn toggle_labels(&self) -> Vec<String> {
             let bar = self.imp().conversation_tab_bar.get();
             (0..bar.n_toggles())
                 .filter_map(|index| bar.toggle(index))
@@ -218,14 +263,14 @@ mod graphical {
                 .collect()
         }
 
-        fn activate(&self, position: usize) {
+        pub(super) fn activate(&self, position: usize) {
             self.imp()
                 .conversation_tab_bar
                 .set_active_name(Some(&toggle_name(position)));
             self.settle();
         }
 
-        fn visible_page(&self) -> String {
+        pub(super) fn visible_page(&self) -> String {
             self.imp()
                 .conversation_view_stack
                 .visible_child_name()
@@ -233,7 +278,7 @@ mod graphical {
                 .to_string()
         }
 
-        fn send(&self, kind: RuntimeEventKind) {
+        pub(super) fn send(&self, kind: RuntimeEventKind) {
             let meta = RuntimeEventMeta {
                 session: self.session,
                 request: None,
@@ -247,7 +292,7 @@ mod graphical {
             self.settle();
         }
 
-        fn loaded(&self, file_id: &str, document: &Arc<CanvasDocument>) {
+        pub(super) fn loaded(&self, file_id: &str, document: &Arc<CanvasDocument>) {
             self.send(RuntimeEventKind::CanvasLoaded {
                 file_id: file_id.to_string(),
                 title: "Roadmap".to_string(),
@@ -257,7 +302,7 @@ mod graphical {
             });
         }
 
-        fn patch_conversation(&self, conversation: SlackConversation) {
+        pub(super) fn patch_conversation(&self, conversation: SlackConversation) {
             use crate::workspace_pipeline::WorkspaceChange;
             let revision = self.imp().workspace.workspace_patch_revision().successor();
             let patch = WorkspacePatch::new(
@@ -268,7 +313,7 @@ mod graphical {
             self.send(RuntimeEventKind::WorkspacePatch(patch));
         }
 
-        fn focus_in(&self, widget: &impl IsA<gtk::Widget>) -> bool {
+        pub(super) fn focus_in(&self, widget: &impl IsA<gtk::Widget>) -> bool {
             gtk::prelude::GtkWindowExt::focus(&self.window)
                 .is_some_and(|focus| &focus == widget.upcast_ref() || focus.is_ancestor(widget))
         }
@@ -281,7 +326,7 @@ mod graphical {
         }
     }
 
-    fn document() -> Arc<CanvasDocument> {
+    pub(super) fn document() -> Arc<CanvasDocument> {
         Arc::new(crate::canvas::convert(CANVAS_HTML))
     }
 
@@ -450,11 +495,15 @@ mod graphical {
                 Some("document")
             );
 
-            // A stale event for the visible canvas reloads it.
+            // A stale event for the visible canvas reloads it once the edits
+            // settle.
             fixture.send(RuntimeEventKind::CanvasStale {
                 file_id: "F1".to_string(),
             });
-            assert_eq!(fixture.canvas_loads(), vec![("F1".to_string(), false)]);
+            assert_eq!(
+                fixture.wait_for_canvas_loads(),
+                vec![("F1".to_string(), false)]
+            );
         });
     }
 
@@ -515,3 +564,6 @@ mod graphical {
         });
     }
 }
+
+#[path = "canvas_tabs_polish_tests.rs"]
+mod polish;

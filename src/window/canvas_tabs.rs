@@ -4,7 +4,9 @@
 //! The tab list derives from the conversation (`canvas_tabs()`) on every
 //! `UiInvalidations::CANVAS` flush; the active tab is window view state, like
 //! the search bar toggle, and never reaches `WorkspaceState`. Canvas work
-//! queues only `CANVAS`, never `MAIN`, so the timeline does not rebind.
+//! queues only `CANVAS`, never `MAIN`, so the timeline does not rebind. The
+//! strip sync lives in `canvas_tabs_sync`, the debounced stale reload in
+//! `canvas_tabs_stale`.
 
 use super::*;
 use crate::canvas::{
@@ -101,20 +103,6 @@ fn tab_label(tab: &CanvasTab) -> String {
     }
 }
 
-/// What a conversation change queues for the canvas surfaces: `CANVAS`
-/// when the visible conversation changed, never `MAIN`.
-pub(super) fn canvas_patch_invalidations(
-    changed_channel_ids: &[String],
-    visible_channel_id: Option<&str>,
-) -> UiInvalidations {
-    match visible_channel_id {
-        Some(visible) if changed_channel_ids.iter().any(|id| id == visible) => {
-            UiInvalidations::CANVAS
-        }
-        _ => UiInvalidations::default(),
-    }
-}
-
 /// Slack's web address of canvas `file_id`, for a canvas whose metadata
 /// never loaded (no access) and so came without a permalink.
 fn fallback_canvas_url(workspace_url: &str, team_id: &str, file_id: &str) -> String {
@@ -151,6 +139,7 @@ impl ConduitWindow {
                 edited: imp.canvas_edited_label.get(),
                 reload: imp.canvas_reload_button.get(),
                 open_in_slack: imp.canvas_open_in_slack_button.get(),
+                scroller: imp.canvas_scroller.get(),
                 document_box: imp.canvas_document_box.get(),
                 state_stack: imp.canvas_state_stack.get(),
                 status_page: imp.canvas_status_page.get(),
@@ -203,88 +192,6 @@ impl ConduitWindow {
         self.imp().canvas_view.borrow().clone()
     }
 
-    fn set_canvas_tab_actions_enabled(&self, enabled: bool) {
-        for name in [NEXT_TAB_ACTION, PREVIOUS_TAB_ACTION] {
-            if let Some(action) = self.lookup_action(name).and_downcast::<gio::SimpleAction>() {
-                action.set_enabled(enabled);
-            }
-        }
-    }
-
-    /// The `CANVAS` flush: rebuilds the strip only when the visible
-    /// conversation's tab list differs from the shown one, and falls back to
-    /// Messages when the active tab is gone.
-    pub(super) fn sync_canvas_tabs(&self) {
-        let tabs = self
-            .visible_channel_id()
-            .and_then(|channel_id| {
-                self.imp()
-                    .workspace
-                    .conversations
-                    .borrow()
-                    .get(&channel_id)
-                    .map(SlackConversation::canvas_tabs)
-            })
-            .unwrap_or_default();
-        let imp = self.imp();
-        let changed = *imp.canvas_tabs_shown.borrow() != tabs;
-        if changed {
-            self.rebuild_canvas_toggles(&tabs);
-            imp.canvas_tabs_shown.replace(tabs);
-        }
-        let has_tabs = !imp.canvas_tabs_shown.borrow().is_empty();
-        imp.conversation_tab_bar.set_visible(has_tabs);
-        self.set_canvas_tab_actions_enabled(has_tabs);
-        let active_gone = imp
-            .canvas_tab_selection
-            .borrow()
-            .position(&imp.canvas_tabs_shown.borrow())
-            .is_none();
-        if active_gone {
-            self.select_canvas_tab(CanvasTabSelection::Messages, false);
-        } else if changed {
-            self.sync_active_canvas_toggle();
-        }
-    }
-
-    fn rebuild_canvas_toggles(&self, tabs: &[CanvasTab]) {
-        let bar = self.imp().conversation_tab_bar.get();
-        self.imp().canvas_tabs_syncing.set(true);
-        bar.remove_all();
-        let messages = gettext("Messages");
-        bar.add(
-            adw::Toggle::builder()
-                .name(toggle_name(0))
-                .label(messages.as_str())
-                .tooltip(messages.as_str())
-                .build(),
-        );
-        for (index, tab) in tabs.iter().enumerate() {
-            let label = tab_label(tab);
-            bar.add(
-                adw::Toggle::builder()
-                    .name(toggle_name(index + 1))
-                    .label(label.as_str())
-                    .tooltip(gettext("Canvas: {label}").replace("{label}", &label))
-                    .build(),
-            );
-        }
-        self.imp().canvas_tabs_syncing.set(false);
-    }
-
-    fn sync_active_canvas_toggle(&self) {
-        let imp = self.imp();
-        let position = imp
-            .canvas_tab_selection
-            .borrow()
-            .position(&imp.canvas_tabs_shown.borrow())
-            .unwrap_or(0);
-        imp.canvas_tabs_syncing.set(true);
-        imp.conversation_tab_bar
-            .set_active_name(Some(&toggle_name(position)));
-        imp.canvas_tabs_syncing.set(false);
-    }
-
     /// Shows `selection`. A canvas tab shows its kept tree or a loading
     /// state, then asks the runtime, whose cache answers a loaded canvas
     /// without a Slack call. `focus` moves focus with the user: the strip for
@@ -295,6 +202,7 @@ impl ConduitWindow {
             return;
         }
         imp.canvas_tab_selection.replace(selection.clone());
+        self.cancel_canvas_stale_reload();
         self.sync_active_canvas_toggle();
         match selection {
             CanvasTabSelection::Messages => {
@@ -368,6 +276,7 @@ impl ConduitWindow {
         let CanvasTabSelection::Canvas { tab_id, file_id } = selection else {
             return;
         };
+        self.cancel_canvas_stale_reload();
         if let Some(view) = self.canvas_view() {
             view.show_loading(&self.canvas_tab_label(&tab_id));
         }
@@ -394,10 +303,30 @@ impl ConduitWindow {
             ))
         });
         let Some(url) = url else {
-            self.set_status(&gettext("This canvas has no Slack link yet"));
+            self.report_status(&gettext("This canvas has no Slack link yet"));
             return;
         };
         self.open_external_link(&url);
+    }
+
+    /// Reports `message` where the user can see it: a toast over the canvas
+    /// page while a canvas tab is up (the status line sits on the hidden
+    /// Messages page), the status line otherwise.
+    pub(super) fn report_status(&self, message: &str) {
+        let imp = self.imp();
+        let on_canvas = matches!(
+            *imp.canvas_tab_selection.borrow(),
+            CanvasTabSelection::Canvas { .. }
+        );
+        if !on_canvas {
+            self.set_status(message);
+            return;
+        }
+        #[cfg(test)]
+        imp.canvas_toasts_shown
+            .borrow_mut()
+            .push(message.to_string());
+        imp.canvas_toasts.add_toast(adw::Toast::new(message));
     }
 
     pub(super) fn apply_canvas_loaded(
@@ -435,17 +364,6 @@ impl ConduitWindow {
         }
         if let Some(view) = self.canvas_view() {
             view.show_error(error);
-        }
-    }
-
-    /// A realtime edit: the visible canvas reloads (the runtime already
-    /// marked its cache entry stale); a hidden one waits for activation.
-    pub(super) fn apply_canvas_stale(&self, file_id: &str) {
-        if self.imp().canvas_tab_selection.borrow().shows_file(file_id) {
-            self.send_command(RuntimeCommand::LoadCanvas {
-                file_id: file_id.to_string(),
-                force: false,
-            });
         }
     }
 
@@ -503,6 +421,12 @@ impl ConduitWindow {
         self.imp().canvas_tab_selection.borrow().clone()
     }
 }
+
+#[path = "canvas_tabs_stale.rs"]
+mod stale;
+#[path = "canvas_tabs_sync.rs"]
+mod sync;
+pub(super) use sync::CanvasSource;
 
 #[cfg(test)]
 #[path = "canvas_tabs_tests.rs"]

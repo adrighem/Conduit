@@ -26,6 +26,8 @@ pub(crate) struct CanvasWidgets {
     pub(crate) edited: gtk::Label,
     pub(crate) reload: gtk::Button,
     pub(crate) open_in_slack: gtk::Button,
+    /// Scrolls the document; reset when another canvas replaces the shown one.
+    pub(crate) scroller: gtk::ScrolledWindow,
     pub(crate) document_box: gtk::Box,
     pub(crate) state_stack: gtk::Stack,
     pub(crate) status_page: adw::StatusPage,
@@ -163,7 +165,8 @@ impl CanvasView {
     }
 
     /// Shows the kept tree again when it belongs to `file_id`, without
-    /// building anything. Returns whether it did.
+    /// building anything; the "Edited 5m" label is recomputed against the
+    /// clock. Returns whether it did.
     pub(crate) fn show_kept(&self, file_id: &str) -> bool {
         let header = self
             .shown
@@ -210,9 +213,15 @@ impl CanvasView {
             }
             return None;
         }
+        // Another canvas opens at its top; a rebuild of the same one (an
+        // edit arrived) keeps the reader's place.
+        let same_canvas = self.shown_file_id().as_deref() == Some(file_id);
         self.drop_shown();
         let render = render_document(document, self.on_link.clone());
         self.widgets.document_box.append(render.root());
+        if !same_canvas {
+            self.widgets.scroller.vadjustment().set_value(0.0);
+        }
         self.generation.set(self.generation.get() + 1);
         let keys = render.image_keys();
         *self.shown.borrow_mut() = Some(ShownDocument {

@@ -107,7 +107,7 @@ use crate::workspace_state::{
     TimelineProjectionOperation, WorkspaceLifecycle, WorkspaceLifecycleEvent,
     WorkspaceScrollBehavior, WorkspaceSessionState, DISCOVERY_STARTUP_DELAY,
 };
-use canvas_tabs::{canvas_patch_invalidations, CanvasTabSelection};
+use canvas_tabs::{CanvasSource, CanvasTabSelection};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct UiInvalidations(pub u16);
@@ -426,6 +426,8 @@ mod imp {
         #[template_child]
         pub canvas_status_page: TemplateChild<adw::StatusPage>,
         #[template_child]
+        pub canvas_toasts: TemplateChild<adw::ToastOverlay>,
+        #[template_child]
         pub message_view_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub message_composer: TemplateChild<gtk::Box>,
@@ -611,6 +613,22 @@ mod imp {
         pub(super) canvas_tabs_shown: RefCell<Vec<crate::models::CanvasTab>>,
         /// Set while the strip's toggles change programmatically.
         pub(super) canvas_tabs_syncing: Cell<bool>,
+        /// Whether the strip is shown and its cycling shortcuts are on.
+        pub(super) canvas_tabs_active: Cell<bool>,
+        /// The conversation properties the strip last synced from, so a
+        /// patch that leaves them alone queues no `CANVAS` work.
+        pub(super) canvas_source: RefCell<CanvasSource>,
+        /// The pending debounced reload of the visible canvas.
+        pub(super) canvas_stale_timer: RefCell<Option<glib::SourceId>>,
+        /// Toasts the canvas page showed, for tests.
+        #[cfg(test)]
+        pub(super) canvas_toasts_shown: RefCell<Vec<String>>,
+        /// Main timeline re-renders since startup, for tests.
+        #[cfg(test)]
+        pub(super) main_message_rerenders: Cell<usize>,
+        /// Tab strip syncs (`CANVAS` flushes) since startup, for tests.
+        #[cfg(test)]
+        pub(super) canvas_tab_syncs: Cell<usize>,
         pub(super) avatar_user_index: RefCell<AvatarUserIndex>,
         pub custom_emojis: StampedCell<Arc<HashMap<String, String>>>,
         pub realtime_status: Cell<RealtimeStatus>,
@@ -10400,7 +10418,7 @@ impl ConduitWindow {
     fn open_external_link(&self, uri: &str) {
         self.launch_external_uri(uri, |window, outcome| {
             if let ExternalLaunch::Failed(error) = outcome {
-                window.set_status(&format!("Failed to open link: {error}"));
+                window.report_status(&format!("Failed to open link: {error}"));
             }
         });
     }
@@ -11601,10 +11619,7 @@ impl ConduitWindow {
             let canvas = if application.conversation_reset() || !application.removals().is_empty() {
                 UiInvalidations::CANVAS
             } else {
-                canvas_patch_invalidations(
-                    application.changed_conversation_ids(),
-                    self.visible_channel_id().as_deref(),
-                )
+                self.canvas_patch_invalidations(application.changed_conversation_ids())
             };
             self.queue_ui_invalidations(canvas);
             if application.conversation_reset() {
@@ -15398,6 +15413,10 @@ impl ConduitWindow {
     }
 
     fn rerender_current_main_messages(&self) {
+        #[cfg(test)]
+        self.imp()
+            .main_message_rerenders
+            .set(self.imp().main_message_rerenders.get() + 1);
         let main_view = self.imp().workspace.view.borrow().main_view();
         match main_view {
             MainMessageView::Conversation => {
