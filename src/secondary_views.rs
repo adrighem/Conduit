@@ -22,8 +22,8 @@ use gtk::{gio, glib};
 pub(crate) use activity::ActivityView;
 pub(crate) use files::file_rows;
 pub(crate) use model::{
-    activity_rows, activity_user_ids, saved_rows, thread_rows, ChannelLabel, SecondaryAction,
-    SecondaryKind, SecondaryRow, ThreadState,
+    activity_rows, activity_user_ids, relative_time, saved_rows, thread_rows, ChannelLabel,
+    SecondaryAction, SecondaryKind, SecondaryRow, ThreadState,
 };
 pub(crate) use search::{
     channel_rows, conversation_modifier, people_rows, search_rows, SearchFilters, SearchScope,

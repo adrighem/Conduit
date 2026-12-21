@@ -107,6 +107,7 @@ use crate::workspace_state::{
     TimelineProjectionOperation, WorkspaceLifecycle, WorkspaceLifecycleEvent,
     WorkspaceScrollBehavior, WorkspaceSessionState, DISCOVERY_STARTUP_DELAY,
 };
+use canvas_tabs::{canvas_patch_invalidations, CanvasTabSelection};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct UiInvalidations(pub u16);
@@ -133,6 +134,9 @@ impl UiInvalidations {
     pub const ACTIVITY_BADGE: Self = Self(1 << 12);
     /// Unread followed-thread count on the Threads rail button.
     pub const THREADS_BADGE: Self = Self(1 << 13);
+    /// The conversation tab strip and canvas page (`canvas_tabs`). Never
+    /// implies `MAIN`: canvas changes leave the timeline alone.
+    pub const CANVAS: Self = Self(1 << 14);
 
     pub fn contains(self, invalidation: Self) -> bool {
         self.0 & invalidation.0 != 0
@@ -598,6 +602,15 @@ mod imp {
         /// Image assets that arrived, failed or were evicted since the last
         /// frame flush (`UiInvalidations::IMAGES`).
         pub(super) arrived_image_keys: RefCell<HashSet<String>>,
+        /// The canvas page controller, built in `setup_canvas_tabs`.
+        pub(super) canvas_view: RefCell<Option<Rc<crate::canvas::CanvasView>>>,
+        /// The active conversation tab: window view state, reset to
+        /// Messages on every conversation switch.
+        pub(super) canvas_tab_selection: RefCell<CanvasTabSelection>,
+        /// Canvas tabs the strip holds toggles for.
+        pub(super) canvas_tabs_shown: RefCell<Vec<crate::models::CanvasTab>>,
+        /// Set while the strip's toggles change programmatically.
+        pub(super) canvas_tabs_syncing: Cell<bool>,
         pub(super) avatar_user_index: RefCell<AvatarUserIndex>,
         pub custom_emojis: StampedCell<Arc<HashMap<String, String>>>,
         pub realtime_status: Cell<RealtimeStatus>,
@@ -5034,6 +5047,7 @@ impl ConduitWindow {
 
         clear_stale_upload_staging(&self.imp().drafts.borrow());
         self.setup_window_actions();
+        self.setup_canvas_tabs();
         self.connect_widget(&imp.message_title_button.get(), |window| {
             window.open_message_title_profile()
         });
@@ -8653,11 +8667,25 @@ impl ConduitWindow {
                     }
                 }
             }
-            RuntimeEventKind::CanvasLoaded { .. }
-            | RuntimeEventKind::CanvasFailed { .. }
-            | RuntimeEventKind::CanvasStale { .. } => {
-                // Wired in canvas tabs Phase 4.
+            RuntimeEventKind::CanvasLoaded {
+                file_id,
+                title,
+                permalink,
+                edited,
+                document,
+            } => self.apply_canvas_loaded(
+                &file_id,
+                crate::canvas::CanvasHeader {
+                    title,
+                    permalink,
+                    edited,
+                },
+                &document,
+            ),
+            RuntimeEventKind::CanvasFailed { file_id, error } => {
+                self.apply_canvas_failed(&file_id, &error);
             }
+            RuntimeEventKind::CanvasStale { file_id } => self.apply_canvas_stale(&file_id),
             RuntimeEventKind::FileUploaded(name) => {
                 let upload_target = match &meta.context.target {
                     RuntimeTarget::Upload {
@@ -8758,7 +8786,7 @@ impl ConduitWindow {
     /// sidebar rebuild (which clears the stale row selection) is deferred.
     fn queue_sidebar_render_after_view_change(&self) {
         self.sync_workspace_chrome();
-        self.queue_sidebar_render();
+        self.queue_ui_invalidations(UiInvalidations::SIDEBAR | UiInvalidations::CANVAS);
     }
 
     fn flush_ui_invalidations(&self) {
@@ -8811,6 +8839,9 @@ impl ConduitWindow {
         if invalidations.contains(UiInvalidations::TITLE) {
             self.refresh_workspace_title_status();
             self.refresh_current_conversation_title();
+        }
+        if invalidations.contains(UiInvalidations::CANVAS) {
+            self.sync_canvas_tabs();
         }
         let main_rendered = invalidations.contains(UiInvalidations::MAIN)
             && self.current_main_view() == MainMessageView::Conversation;
@@ -10600,6 +10631,7 @@ impl ConduitWindow {
         imp.workspace.reset();
         imp.pending_ui_invalidations.borrow_mut().reset();
         imp.ui_flush_scheduled.set(false);
+        self.clear_canvas_tabs();
         imp.activity_refresh.set(PickerRefreshGate::default());
         if let Some(view) = self.activity_view() {
             view.show_rows(Vec::new(), &MessageRenderContext::default());
@@ -11418,6 +11450,7 @@ impl ConduitWindow {
         for key in keys {
             self.sync_workspace_icon(key);
         }
+        self.apply_arrived_canvas_images(keys);
         let avatar_users_by_key = {
             let imp = self.imp();
             let avatar_urls = imp
@@ -11565,6 +11598,15 @@ impl ConduitWindow {
                     self.render_closed_thread();
                 }
             }
+            let canvas = if application.conversation_reset() || !application.removals().is_empty() {
+                UiInvalidations::CANVAS
+            } else {
+                canvas_patch_invalidations(
+                    application.changed_conversation_ids(),
+                    self.visible_channel_id().as_deref(),
+                )
+            };
+            self.queue_ui_invalidations(canvas);
             if application.conversation_reset() {
                 self.sync_conversations_from_catalog();
             } else {
@@ -13575,6 +13617,8 @@ impl ConduitWindow {
         imp.message_composer
             .set_visible(workspace_composer_visible(main_view));
         if main_view != MainMessageView::Conversation {
+            // Other main views render on the messages page.
+            self.select_canvas_tab(CanvasTabSelection::Messages, false);
             imp.message_title.set_subtitle("");
             imp.message_title.set_tooltip_text(None);
             imp.message_title
@@ -13634,6 +13678,7 @@ impl ConduitWindow {
         self.restore_channel_draft(channel_id);
         self.set_composer_canonical_text(ComposerTarget::Thread, "");
         self.close_thread_pane();
+        self.reset_canvas_tab();
         imp.workspace_split.set_show_content(true);
         // Deferred so the timeline paints first; the row highlight is derived
         // from workspace state at flush time and the composer focus below is
@@ -15941,6 +15986,8 @@ fn load_application_settings() -> gio::Settings {
         gio::Settings::new_full(schema, Some(&gio::memory_settings_backend_new()), None)
     })
 }
+
+mod canvas_tabs;
 
 #[cfg(test)]
 mod tests;
