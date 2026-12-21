@@ -111,8 +111,6 @@ pub enum RuntimeCommand {
     LoadFiles,
     /// Loads one canvas (`files.info`, download, conversion) through the
     /// runtime cache. `force` skips the cache, like the reload button.
-    // Sent by the window in canvas tabs Phase 4.
-    #[allow(dead_code)]
     LoadCanvas {
         file_id: String,
         force: bool,

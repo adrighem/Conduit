@@ -49,7 +49,7 @@ fn unknown_canvas_is_fetched() {
     let mut cache = cache(4, &clock);
     assert!(matches!(
         cache.plan("F1", false, cache.now()),
-        CanvasPlan::Fetch
+        CanvasPlan::Fetch(None)
     ));
 }
 
@@ -84,14 +84,24 @@ fn entry_past_the_window_is_revalidated_and_renewing_restarts_it() {
 }
 
 #[test]
-fn stale_entry_is_refetched_even_inside_the_window() {
+fn stale_entry_is_revalidated_even_inside_the_window() {
     let clock = FakeClock::new();
     let mut cache = cache(4, &clock);
     cache.insert("F1", snapshot("one", 10));
     assert!(cache.mark_stale("F1"));
     assert!(matches!(
         cache.plan("F1", false, cache.now()),
-        CanvasPlan::Fetch
+        CanvasPlan::Revalidate(_)
+    ));
+    cache.renew("F1", "one".to_string(), None);
+    assert!(matches!(
+        cache.plan("F1", false, cache.now()),
+        CanvasPlan::Fresh(_)
+    ));
+    assert!(cache.mark_stale("F1"));
+    assert!(matches!(
+        cache.plan("F1", true, cache.now()),
+        CanvasPlan::Fetch(Some(_))
     ));
     assert!(!cache.mark_stale("F-unknown"));
     cache.insert("F1", snapshot("one", 11));
@@ -110,7 +120,7 @@ fn forced_load_refetches_unless_another_load_just_fetched() {
     let requested_at = cache.now();
     assert!(matches!(
         cache.plan("F1", true, requested_at),
-        CanvasPlan::Fetch
+        CanvasPlan::Fetch(Some(_))
     ));
     clock.advance(5);
     cache.insert("F1", snapshot("one", 11));
@@ -131,7 +141,7 @@ fn least_recently_used_entry_makes_room() {
     assert_eq!(cache.len(), 2);
     assert!(matches!(
         cache.plan("F2", false, cache.now()),
-        CanvasPlan::Fetch
+        CanvasPlan::Fetch(None)
     ));
     assert!(matches!(
         cache.plan("F1", false, cache.now()),
@@ -147,6 +157,6 @@ fn removed_entry_is_fetched_again() {
     cache.remove("F1");
     assert!(matches!(
         cache.plan("F1", false, cache.now()),
-        CanvasPlan::Fetch
+        CanvasPlan::Fetch(None)
     ));
 }

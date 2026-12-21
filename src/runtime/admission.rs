@@ -379,6 +379,7 @@ impl RuntimeCommandAdmission {
                             request,
                         }));
                     }
+                    request.command.absorb_coalesced(&queued.command);
                     *queued = request;
                     state.newest_session = state.newest_session.max(request_session);
                     state.counters.admitted = state.counters.admitted.saturating_add(1);

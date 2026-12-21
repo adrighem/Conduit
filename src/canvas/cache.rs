@@ -34,11 +34,12 @@ pub(crate) struct CanvasSnapshot {
 pub(crate) enum CanvasPlan {
     /// Answer from the cache: no Slack call.
     Fresh(CanvasSnapshot),
-    /// Past the window: ask `files.info`, reuse the document if the edit
-    /// timestamp is unchanged.
+    /// Past the window, or changed elsewhere: ask `files.info`, reuse the
+    /// document if the edit timestamp is unchanged.
     Revalidate(CanvasSnapshot),
-    /// Nothing usable: `files.info` and a download.
-    Fetch,
+    /// A forced or first load: `files.info` and a download. Carries the
+    /// cached canvas, if any, to serve when the fetch fails.
+    Fetch(Option<CanvasSnapshot>),
 }
 
 struct Entry {
@@ -78,21 +79,18 @@ impl CanvasCache {
         self.use_counter += 1;
         let used = self.use_counter;
         let Some(entry) = self.entries.get_mut(file_id) else {
-            return CanvasPlan::Fetch;
+            return CanvasPlan::Fetch(None);
         };
-        if entry.stale {
-            return CanvasPlan::Fetch;
-        }
+        entry.last_used = used;
         if force {
-            return if entry.fetched_at >= requested_at {
-                entry.last_used = used;
+            return if !entry.stale && entry.fetched_at >= requested_at {
                 CanvasPlan::Fresh(entry.snapshot.clone())
             } else {
-                CanvasPlan::Fetch
+                CanvasPlan::Fetch(Some(entry.snapshot.clone()))
             };
         }
-        entry.last_used = used;
-        if now.saturating_duration_since(entry.fetched_at) < CANVAS_REVALIDATE_AFTER {
+        if !entry.stale && now.saturating_duration_since(entry.fetched_at) < CANVAS_REVALIDATE_AFTER
+        {
             CanvasPlan::Fresh(entry.snapshot.clone())
         } else {
             CanvasPlan::Revalidate(entry.snapshot.clone())
@@ -127,18 +125,20 @@ impl CanvasCache {
     }
 
     /// A revalidation found the edit timestamp unchanged: keep the document,
-    /// take the current metadata and restart the window.
+    /// take the current metadata, clear the stale mark and restart the
+    /// window.
     pub(crate) fn renew(&mut self, file_id: &str, title: String, permalink: Option<String>) {
         let fetched_at = self.now();
         if let Some(entry) = self.entries.get_mut(file_id) {
             entry.snapshot.title = title;
             entry.snapshot.permalink = permalink;
             entry.fetched_at = fetched_at;
+            entry.stale = false;
         }
     }
 
-    /// Marks a cached canvas as changed elsewhere; the next load refetches.
-    /// Returns whether the cache held it.
+    /// Marks a cached canvas as changed elsewhere; the next load revalidates
+    /// it. Returns whether the cache held it.
     pub(crate) fn mark_stale(&mut self, file_id: &str) -> bool {
         match self.entries.get_mut(file_id) {
             Some(entry) => {

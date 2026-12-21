@@ -32,6 +32,6 @@ pub(crate) use cache::{
 };
 pub(crate) use convert::convert;
 pub(crate) use document::CanvasDocument;
-pub use error::CanvasError;
+pub(crate) use error::CanvasError;
 pub(crate) use render::LinkHandler;
 pub(crate) use view::{CanvasCallbacks, CanvasHeader, CanvasView, CanvasWidgets};

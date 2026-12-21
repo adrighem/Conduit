@@ -2,6 +2,7 @@
 
 /// A typed canvas load failure. Carries no Slack payload, only what decides
 /// which state the canvas view shows (no access, retry later, too big).
+/// `pub` only because the `pub` `RuntimeEventKind` carries it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CanvasError {
     /// Slack hides the canvas from this user (`not_visible`, deleted, HTTP
