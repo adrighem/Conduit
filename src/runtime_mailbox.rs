@@ -109,6 +109,14 @@ pub enum RuntimeCommand {
         query: String,
     },
     LoadFiles,
+    /// Loads one canvas (`files.info`, download, conversion) through the
+    /// runtime cache. `force` skips the cache, like the reload button.
+    // Sent by the window in canvas tabs Phase 4.
+    #[allow(dead_code)]
+    LoadCanvas {
+        file_id: String,
+        force: bool,
+    },
     LoadFile {
         file_id: String,
         share_requested: bool,
@@ -264,6 +272,7 @@ pub enum RuntimeOperation {
     OlderThread,
     Search,
     Files,
+    Canvas,
     SavedItems,
     FollowedThreads,
     Activity,
@@ -371,6 +380,7 @@ pub enum RuntimeAdmissionKey {
     ConversationDiscovery(ConversationDiscoveryScope),
     ActivityBackfill,
     ChannelInfo(OpaqueAdmissionTarget),
+    Canvas(OpaqueAdmissionTarget),
     User {
         scope: UserLoadScope,
         target: OpaqueAdmissionTarget,

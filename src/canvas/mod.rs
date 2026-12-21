@@ -10,16 +10,25 @@
 // this module yet.
 #![cfg_attr(not(test), allow(dead_code))]
 
+mod cache;
 mod convert;
 mod document;
+mod error;
 mod html;
 mod inline;
 
+#[cfg(test)]
+mod cache_tests;
 #[cfg(test)]
 mod html_tests;
 #[cfg(test)]
 mod tests;
 
+#[allow(unused_imports)]
+pub(crate) use cache::{
+    system_clock, CanvasCache, CanvasClock, CanvasPlan, CanvasSnapshot, CANVAS_CACHE_CAPACITY,
+    CANVAS_REVALIDATE_AFTER,
+};
 #[allow(unused_imports)]
 pub(crate) use convert::convert;
 #[allow(unused_imports)]
@@ -27,3 +36,5 @@ pub(crate) use document::{
     CanvasDocument, CanvasImage, CanvasInline, CanvasList, CanvasListItem, CanvasNode, CanvasTable,
     CanvasTableCell, ChipKind, InlineStyle, ListKind,
 };
+#[allow(unused_imports)]
+pub use error::CanvasError;

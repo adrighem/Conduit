@@ -27,12 +27,12 @@ No code in later phases starts before this phase is done.
 
 ## Phase 2: Runtime Loading
 
-- [ ] Task: Runtime command `LoadCanvas { file_id }` and events `CanvasLoaded { file_id, title, permalink, edited, document: Arc<CanvasDocument> }` / `CanvasFailed { file_id, error }`
+- [x] Task: Runtime command `LoadCanvas { file_id, force }` and events `CanvasLoaded { file_id, title, permalink, edited, document: Arc<CanvasDocument> }` / `CanvasFailed { file_id, error }`
   - `files.info` then content download then conversion, on the worker
   - At most 1 in-flight load per file id; drop results for a superseded request
-- [ ] Task: `CanvasCache` in the runtime: LRU of `Arc<CanvasDocument>` keyed by file id plus edit timestamp, bounded by entry count; 5 minute revalidation window
-- [ ] Task: Realtime `file_change` for a cached canvas file id marks it stale; reload only if its tab is visible
-- [ ] Task: Runtime tests with `InertTestRuntime`: dedupe, stale result dropped, failure mapping, cache hit makes no call
+- [x] Task: `CanvasCache` in the runtime: LRU of `Arc<CanvasDocument>` keyed by file id plus edit timestamp, bounded by entry count; 5 minute revalidation window
+- [x] Task: Realtime `file_change` for a cached canvas file id marks it stale; reload only if its tab is visible
+- [x] Task: Runtime tests with `InertTestRuntime`: dedupe, stale result dropped, failure mapping, cache hit makes no call
 
 ## Phase 3: UI Template and Renderer
 

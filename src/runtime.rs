@@ -24,6 +24,7 @@ use crate::auth::{
     browser_session_token_from_env, browser_session_token_from_values, configured_app_token,
     OAuthConfig, SlackOAuthClient, TokenStore,
 };
+use crate::canvas::{CanvasDocument, CanvasError};
 use crate::config;
 use crate::huddles::coordinator::{CoordinatorInput, HuddleCoordinator, HuddleEffect};
 use crate::huddles::model::{ActiveHuddle, HuddlePresence};
@@ -439,6 +440,16 @@ impl RuntimeCommand {
                     RuntimeTarget::File(file_id.clone()),
                 ),
                 NavigationSlot::Main,
+            ),
+            Self::LoadCanvas { file_id, .. } => RuntimeCommandDescriptor::request(
+                OperationContext::new(
+                    RuntimeOperation::Canvas,
+                    RuntimeTarget::File(file_id.clone()),
+                ),
+                RuntimeTaskLane::Interactive,
+                RuntimeAdmissionPolicy::coalescible(RuntimeAdmissionKey::Canvas(
+                    OpaqueAdmissionTarget::digest(&[file_id]),
+                )),
             ),
             Self::LoadSavedItems => RuntimeCommandDescriptor::navigation(
                 workspace(RuntimeOperation::SavedItems),
@@ -931,6 +942,24 @@ pub enum RuntimeEventKind {
         file: Box<SlackFile>,
         share_requested: bool,
     },
+    /// A canvas for `LoadCanvas`, from the runtime cache or freshly fetched.
+    /// `edited` is Slack's `edit_timestamp` in unix seconds.
+    CanvasLoaded {
+        file_id: String,
+        title: String,
+        permalink: Option<String>,
+        edited: Option<u64>,
+        document: Arc<CanvasDocument>,
+    },
+    CanvasFailed {
+        file_id: String,
+        error: CanvasError,
+    },
+    /// A realtime change for a canvas the runtime cache holds; its next load
+    /// refetches. Only the visible tab needs to reload.
+    CanvasStale {
+        file_id: String,
+    },
     SavedItemsLoaded(Vec<SavedItem>),
     /// One followed-threads page; its roots already reached the thread catalog.
     FollowedThreadsLoaded {
@@ -1111,6 +1140,12 @@ impl RuntimeEventKind {
                 RuntimeOperation::Files,
                 RuntimeTarget::File(file.id.clone().unwrap_or_default()),
             ),
+            Self::CanvasLoaded { file_id, .. }
+            | Self::CanvasFailed { file_id, .. }
+            | Self::CanvasStale { file_id } => OperationContext::new(
+                RuntimeOperation::Canvas,
+                RuntimeTarget::File(file_id.clone()),
+            ),
             Self::SavedItemsLoaded(_) => {
                 OperationContext::new(RuntimeOperation::SavedItems, RuntimeTarget::Workspace)
             }
@@ -1249,6 +1284,9 @@ impl std::fmt::Debug for RuntimeRequest {
 mod admission;
 use self::admission::*;
 
+mod canvas;
+use self::canvas::CanvasLoader;
+
 #[derive(Clone, Debug)]
 pub(crate) enum SyncJobPayload {
     WorkspaceStartup,
@@ -1271,6 +1309,7 @@ struct RuntimeConnection {
     team_id: Option<String>,
     huddles: HuddleActorHandle,
     read_flusher: ReadFlusherHandle,
+    canvas: CanvasLoader,
     scheduler: Arc<Mutex<SyncScheduler>>,
     pending_jobs: Arc<Mutex<HashMap<SyncJobId, SyncJobPayload>>>,
     next_job_id: Arc<std::sync::atomic::AtomicU64>,
@@ -4249,6 +4288,7 @@ async fn run_authentication<F>(
                     team_id: auth.team_id.clone(),
                     huddles,
                     read_flusher,
+                    canvas: CanvasLoader::new(),
                     scheduler: Arc::new(Mutex::new(SyncScheduler::new(
                         SchedulerConfig::new(256, 8, 5).unwrap(),
                     ))),
@@ -5040,6 +5080,7 @@ async fn handle_connected_command(
         workspace_url: connection.workspace_url.as_deref(),
         huddles: &connection.huddles,
         read_flusher: &connection.read_flusher,
+        canvas: &connection.canvas,
     };
 
     let result = handle_command(command, &mut context).await;
@@ -5067,6 +5108,7 @@ struct RuntimeContext<'a> {
     workspace_url: Option<&'a str>,
     huddles: &'a HuddleActorHandle,
     read_flusher: &'a ReadFlusherHandle,
+    canvas: &'a CanvasLoader,
 }
 
 #[derive(Clone, Copy)]
@@ -5916,6 +5958,26 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                 share_requested,
             });
         }
+        RuntimeCommand::LoadCanvas { file_id, force } => {
+            let api = require_slack(context.slack)?;
+            let event = match context.canvas.load(api, &file_id, force).await {
+                Ok(snapshot) => RuntimeEventKind::CanvasLoaded {
+                    file_id,
+                    title: snapshot.title,
+                    permalink: snapshot.permalink,
+                    edited: snapshot.edited,
+                    document: snapshot.document,
+                },
+                Err(error) => {
+                    crate::debug::log(
+                        "runtime",
+                        &format!("CanvasLoadFailed file_id={file_id} error={error}"),
+                    );
+                    RuntimeEventKind::CanvasFailed { file_id, error }
+                }
+            };
+            context.events.send_event(event);
+        }
         RuntimeCommand::LoadSavedItems => {
             let api = require_slack(context.slack)?;
             let items = api.saved_items().await?;
@@ -6725,6 +6787,7 @@ async fn run_socket_mode(
         team_id,
         huddles,
         user_status_sync,
+        canvas,
         ..
     } = connection;
     let mut reconnect_delay = SOCKET_MODE_INITIAL_RECONNECT_DELAY;
@@ -6758,6 +6821,7 @@ async fn run_socket_mode(
         let team_id_for_run = team_id.clone();
         let current_user_id_for_run = current_user_id.clone();
         let user_status_sync_for_run = user_status_sync.clone();
+        let canvas_for_run = canvas.clone();
         let result = {
             let connected_before = &connected_before;
             let counts_api = slack.clone();
@@ -6796,7 +6860,16 @@ async fn run_socket_mode(
                     let team_id_for_event = team_id_for_run.clone();
                     let current_user_id_for_event = current_user_id_for_run.clone();
                     let user_status_sync_for_event = user_status_sync_for_run.clone();
+                    let canvas_for_event = canvas_for_run.clone();
                     async move {
+                        if let SocketModeEvent::FileChanged { .. } = &event {
+                            // Files carry no workspace state; only a cached
+                            // canvas cares.
+                            if let Some(kind) = canvas_for_event.observe_event(&event) {
+                                events_for_event.send_event(kind);
+                            }
+                            return Ok(());
+                        }
                         observe_huddle_socket_event(
                             &huddles_for_event,
                             team_id_for_event.as_deref(),
@@ -6868,7 +6941,8 @@ async fn run_socket_mode(
                                     event: event.clone(),
                                 })
                             }
-                            SocketModeEvent::RefreshConversations => None,
+                            SocketModeEvent::RefreshConversations
+                            | SocketModeEvent::FileChanged { .. } => None,
                         };
                         let notification_without_store =
                             persistence_for_event.is_none().then(|| {
@@ -7063,7 +7137,7 @@ fn realtime_workspace_mutation(event: &SocketModeEvent) -> Option<WorkspaceMutat
             root_ts: thread_ts.clone(),
             last_read: last_read.clone(),
         }),
-        SocketModeEvent::RefreshConversations => None,
+        SocketModeEvent::RefreshConversations | SocketModeEvent::FileChanged { .. } => None,
     }
 }
 
@@ -7165,6 +7239,7 @@ async fn observe_huddle_socket_event(
         SocketModeEvent::UserChanged(_)
         | SocketModeEvent::Reaction(_)
         | SocketModeEvent::RefreshConversations
+        | SocketModeEvent::FileChanged { .. }
         | SocketModeEvent::ConversationMarked { .. }
         | SocketModeEvent::ThreadMarked { .. } => Ok(()),
     }
