@@ -95,3 +95,8 @@ This file tracks all major tracks for the project. Each track has its own detail
 *Link: [./conductor/tracks/canvas_tabs_20261124/](./conductor/tracks/canvas_tabs_20261124/)*
 
 
+
+---
+
+## [ ] Track: Line-level canvas editing
+*Link: [./conductor/tracks/canvas_editing_20261222/](./conductor/tracks/canvas_editing_20261222/)*
