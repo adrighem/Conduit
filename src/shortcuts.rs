@@ -207,7 +207,8 @@ mod tests {
             .flat_map(|shortcut| shortcut.accelerators)
             .map(|accelerator| accelerator.to_ascii_lowercase())
             .collect::<HashSet<_>>();
-        expected.extend(["return".to_string(), "<shift>return".to_string()]);
+        // Handled by the composer itself, not registered as actions.
+        expected.extend(["return", "<shift>return", "<control>up"].map(String::from));
 
         assert_eq!(documented.len(), documented_set.len());
         assert_eq!(documented_set, expected);

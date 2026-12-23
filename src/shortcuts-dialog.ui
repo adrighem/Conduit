@@ -94,6 +94,12 @@
         </child>
         <child>
           <object class="GtkShortcutsShortcut">
+            <property name="title" translatable="yes" context="shortcut window">Edit Last Message</property>
+            <property name="accelerator">&lt;Control&gt;Up</property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkShortcutsShortcut">
             <property name="title" translatable="yes" context="shortcut window">Upload File</property>
             <property name="accelerator">&lt;Control&gt;o</property>
           </object>

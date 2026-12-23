@@ -4532,6 +4532,60 @@ pub(super) mod graphical {
     }
 
     #[test]
+    fn menu_edit_loads_an_older_message_and_never_replaces_a_draft() {
+        run_gtk_test(|| {
+            let window = crate::window::media_popout::tests::graphical::test_window();
+            let own = |ts: &str, text: &str| SlackMessage {
+                ts: ts.into(),
+                user: Some("UTEST".into()),
+                text: Some(text.into()),
+                ..Default::default()
+            };
+            let foreign = SlackMessage {
+                user: Some("UOTHER".into()),
+                ..own("3.0", "foreign")
+            };
+            window.imp().workspace.view.borrow_mut().apply_history(
+                "C1",
+                vec![foreign, own("2.0", "newer"), own("1.0", "older")],
+                false,
+                None,
+                false,
+                false,
+            );
+            let target = ComposerTarget::Message;
+            let text = || window.composer_rich_draft(target).text;
+            let editing = || {
+                let edit = window.imp().message_edit.borrow();
+                edit.as_ref().map(|edit| edit.original.ts.clone())
+            };
+
+            window.set_composer_canonical_text(target, "my draft");
+            window.edit_message_from_menu(target, "1.0");
+            assert_eq!((editing(), text().as_str()), (None, "my draft"));
+
+            window.set_composer_canonical_text(target, "");
+            window.edit_message_from_menu(target, "3.0");
+            assert_eq!(editing(), None, "not the user's own message");
+
+            window.edit_message_from_menu(target, "1.0");
+            assert_eq!(
+                (editing().as_deref(), text().as_str()),
+                (Some("1.0"), "older")
+            );
+            // A second edit does not throw away the first.
+            window.edit_message_from_menu(target, "2.0");
+            assert_eq!(
+                (editing().as_deref(), text().as_str()),
+                (Some("1.0"), "older")
+            );
+            assert!(window.cancel_message_edit());
+            assert_eq!((editing(), text().as_str()), (None, ""));
+            window.destroy();
+        });
+    }
+
+    #[test]
     fn viewer_ignores_a_result_that_lands_after_it_was_closed() {
         run_gtk_test(|| {
             let _ = adw::init();

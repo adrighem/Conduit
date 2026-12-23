@@ -2896,7 +2896,7 @@ mod graphical {
                 current_popover: &popover,
                 bar_motion: &motion,
                 can_mark_unread: true,
-                can_delete: true,
+                own: Default::default(),
             };
 
             let mut context = test_context();
@@ -2994,7 +2994,7 @@ mod graphical {
                 current_popover: &popover,
                 bar_motion: &gtk::EventControllerMotion::new(),
                 can_mark_unread: true,
-                can_delete: true,
+                own: Default::default(),
             };
             let mut context = test_context();
             context.recent_reactions = vec!["tada".to_string()];
@@ -3049,7 +3049,7 @@ mod graphical {
                     current_popover: &popover,
                     bar_motion: &gtk::EventControllerMotion::new(),
                     can_mark_unread,
-                    can_delete: true,
+                    own: Default::default(),
                 };
                 crate::timeline::quick_actions::rebuild_quick_bar(
                     &quick_bar,
@@ -3085,7 +3085,7 @@ mod graphical {
     }
 
     #[test]
-    fn quick_bar_offers_delete_on_own_messages_without_rebuilding() {
+    fn quick_bar_offers_edit_and_delete_on_own_messages_without_rebuilding() {
         run_gtk_test(|| {
             use crate::timeline::quick_actions::{
                 show_quick_bar_for, QuickBarCache, QuickBarState, QUICK_BAR_BUILDS,
@@ -3094,21 +3094,33 @@ mod graphical {
             let quick_bar = Box::new(Orientation::Horizontal, 2);
             window.set_child(Some(&quick_bar));
             window.present();
-            let deleted: Rc<RefCell<Vec<String>>> = Rc::default();
+            let requested: Rc<RefCell<Vec<String>>> = Rc::default();
             let on_action: ActionSlot = Rc::new(RefCell::new(None));
             {
-                let deleted = deleted.clone();
+                let requested = requested.clone();
                 *on_action.borrow_mut() = Some(Rc::new(move |action| {
-                    if let TimelineAction::DeleteMessage(ts) = action {
-                        deleted.borrow_mut().push(ts);
-                    }
+                    let request = match action {
+                        TimelineAction::EditMessage(ts) => format!("edit {ts}"),
+                        TimelineAction::DeleteMessage(ts) => format!("delete {ts}"),
+                        _ => return,
+                    };
+                    requested.borrow_mut().push(request);
                 }));
             }
             let popover = Rc::new(RefCell::new(None));
             let context = test_context();
             let cache = QuickBarCache::default();
             let before = QUICK_BAR_BUILDS.with(Cell::get);
-            for (ts, own) in [("1.000001", false), ("1.000002", true), ("1.000003", false)] {
+            let own = |can_edit, can_delete| crate::timeline::actions::OwnMessageActions {
+                can_edit,
+                can_delete,
+            };
+            for (ts, own) in [
+                ("1.000001", own(false, false)),
+                ("1.000002", own(true, true)),
+                ("1.000003", own(false, true)),
+                ("1.000004", own(false, false)),
+            ] {
                 show_quick_bar_for(
                     &quick_bar,
                     &cache,
@@ -3121,25 +3133,39 @@ mod graphical {
                         current_popover: &popover,
                         bar_motion: &gtk::EventControllerMotion::new(),
                         can_mark_unread: true,
-                        can_delete: own,
+                        own,
                     },
                 );
                 let menu: gtk::Popover = popover.borrow().clone().expect("overflow menu");
                 menu.popup();
                 pump_until(500, || menu.is_visible());
-                let delete = menu
+                let buttons = menu
                     .child()
-                    .and_then(|content| content.last_child())
-                    .and_downcast::<Button>()
-                    .expect("delete button");
-                assert_eq!(delete.get_visible(), own, "{ts}");
-                if own {
-                    delete.emit_clicked();
+                    .expect("menu content")
+                    .observe_children()
+                    .into_iter()
+                    .filter_map(|w| w.ok()?.downcast::<Button>().ok())
+                    .collect::<Vec<_>>();
+                for (label, offered) in [
+                    ("Edit message", own.can_edit),
+                    ("Delete message…", own.can_delete),
+                ] {
+                    let button = buttons
+                        .iter()
+                        .find(|button| button.label().as_deref() == Some(label))
+                        .expect(label);
+                    assert_eq!(button.get_visible(), offered, "{label} {ts}");
+                    if offered {
+                        button.emit_clicked();
+                    }
                 }
                 menu.popdown();
                 pump_until(500, || !menu.is_visible());
             }
-            assert_eq!(*deleted.borrow(), ["1.000002"]);
+            assert_eq!(
+                *requested.borrow(),
+                ["edit 1.000002", "delete 1.000002", "delete 1.000003"]
+            );
             assert_eq!(QUICK_BAR_BUILDS.with(Cell::get) - before, 1);
             window.destroy();
         });
@@ -3172,7 +3198,7 @@ mod graphical {
                 current_popover: &current_popover,
                 bar_motion: &bar_motion,
                 can_mark_unread: true,
-                can_delete: true,
+                own: Default::default(),
             };
             let mut context = test_context();
             context.recent_reactions = vec!["tada".to_string()];
