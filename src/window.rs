@@ -307,6 +307,13 @@ impl ExternalOpener for SystemExternalOpener<'_> {
     }
 }
 
+/// What `launch_file` asks the desktop to do with a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileLaunch {
+    Open,
+    ShowInFolder,
+}
+
 /// How an asynchronous external launch ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ExternalLaunch {
@@ -1805,6 +1812,17 @@ pub(crate) struct MediaGalleryItem {
 #[derive(Debug)]
 struct MediaViewer {
     surface_stack: gtk::Stack,
+    /// Toolbar and content: a page of `surface_stack`, or the child of
+    /// `popout` while the viewer is popped out.
+    root: gtk::Box,
+    /// The viewer's own window while it is popped out.
+    popout: Option<gtk::Window>,
+    close_button: gtk::Button,
+    popout_button: gtk::Button,
+    /// Save results, over the content so they follow it into the popout.
+    toasts: adw::ToastOverlay,
+    /// Where media was saved since the viewer opened, by media URL.
+    saved_files: HashMap<String, gio::File>,
     content_stack: gtk::Stack,
     image_scroller: gtk::ScrolledWindow,
     image: ViewerImage,
@@ -1836,7 +1854,7 @@ impl ViewerImage {
         let picture = gtk::Picture::new();
         picture.set_halign(gtk::Align::Center);
         picture.set_valign(gtk::Align::Center);
-        picture.set_content_fit(gtk::ContentFit::Fill);
+        picture.set_content_fit(gtk::ContentFit::Contain);
         Self {
             picture,
             texture: Rc::default(),
@@ -1894,9 +1912,9 @@ impl ViewerImage {
             .map_or((0, 0), |texture| (texture.width(), texture.height()))
     }
 
-    /// Lays the image out at `size`: the picture is as large as its
-    /// paintable's intrinsic size, so the texture is wrapped in one fitted
-    /// to the longest side.
+    /// Lays the image out at exactly `size`. The fitted paintable lets the
+    /// picture get smaller than its texture; the size request lets it get
+    /// larger, and keeps the scroller from squeezing it into the viewport.
     fn set_display_size(&self, size: (i32, i32)) {
         let texture = self.texture.borrow();
         let Some(texture) = texture.as_ref() else {
@@ -1907,6 +1925,7 @@ impl ViewerImage {
             size.0.max(size.1),
         );
         self.picture.set_paintable(Some(&fitted));
+        self.picture.set_size_request(size.0, size.1);
     }
 }
 
@@ -2039,6 +2058,30 @@ fn apply_media_zoom(viewer: &MediaViewer) {
         viewer.zoom,
     );
     viewer.image.set_display_size(size);
+    keep_scroll_centre(&viewer.image_scroller.hadjustment(), size.0);
+    keep_scroll_centre(&viewer.image_scroller.vadjustment(), size.1);
+}
+
+/// Gives `adjustment` the range of content `length` long, with the content
+/// at the centre of the viewport staying there. The viewport sets the same
+/// range when it next lays out, and keeps the value.
+fn keep_scroll_centre(adjustment: &gtk::Adjustment, length: i32) {
+    let page = adjustment.page_size();
+    let old_upper = adjustment.upper();
+    let centre = if old_upper > 0.0 {
+        (adjustment.value() + page / 2.0) / old_upper
+    } else {
+        0.5
+    };
+    let upper = f64::from(length).max(page);
+    adjustment.configure(
+        centre * upper - page / 2.0,
+        0.0,
+        upper,
+        adjustment.step_increment(),
+        adjustment.page_increment(),
+        page,
+    );
 }
 
 fn media_zoom_size(natural: (i32, i32), viewport: (i32, i32), zoom: f64) -> (i32, i32) {
@@ -4468,8 +4511,8 @@ impl ConduitWindow {
         zoom_reset.set_tooltip_text(Some("Reset zoom"));
         let save = gtk::Button::from_icon_name("document-save-symbolic");
         save.set_tooltip_text(Some("Save media as"));
-        let fullscreen = gtk::Button::from_icon_name("view-fullscreen-symbolic");
-        fullscreen.set_tooltip_text(Some("Toggle fullscreen"));
+        let popout_button = gtk::Button::from_icon_name("window-new-symbolic");
+        popout_button.set_tooltip_text(Some(&gettext("Open in new window")));
 
         for widget in [
             close.upcast_ref::<gtk::Widget>(),
@@ -4481,7 +4524,7 @@ impl ConduitWindow {
             zoom_in.upcast_ref(),
             zoom_reset.upcast_ref(),
             save.upcast_ref(),
-            fullscreen.upcast_ref(),
+            popout_button.upcast_ref(),
         ] {
             toolbar.append(widget);
         }
@@ -4508,7 +4551,9 @@ impl ConduitWindow {
         loading.set_halign(gtk::Align::Center);
         loading.set_valign(gtk::Align::Center);
         content_stack.add_named(&loading, Some("loading"));
-        root.append(&content_stack);
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&content_stack));
+        root.append(&toasts);
         surface_stack.add_named(&root, Some("media"));
         surface_stack.set_visible_child_name("native_timeline");
 
@@ -4519,10 +4564,16 @@ impl ConduitWindow {
         self.connect_media_viewer_button(&zoom_in, |window| window.adjust_media_zoom(1.25));
         self.connect_media_viewer_button(&zoom_reset, |window| window.reset_media_zoom());
         self.connect_media_viewer_button(&save, |window| window.save_current_media());
-        self.connect_media_viewer_button(&fullscreen, |window| window.toggle_media_fullscreen());
+        self.connect_media_viewer_button(&popout_button, |window| window.pop_out_media_viewer());
 
         MediaViewer {
             surface_stack,
+            root,
+            popout: None,
+            close_button: close,
+            popout_button,
+            toasts,
+            saved_files: HashMap::new(),
             content_stack,
             image_scroller,
             image,
@@ -4568,17 +4619,25 @@ impl ConduitWindow {
             }
             glib::Propagation::Stop
         });
+        // Before the scroller, which would scroll a zoomed image instead.
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
         viewer.image_scroller.add_controller(scroll);
 
-        for property in ["width", "height"] {
+        // The page size follows the viewport. It changes during layout, when
+        // no new size may be requested, so refit right after.
+        for adjustment in [
+            viewer.image_scroller.hadjustment(),
+            viewer.image_scroller.vadjustment(),
+        ] {
             let weak_window = self.downgrade();
-            viewer
-                .image_scroller
-                .connect_notify_local(Some(property), move |_, _| {
+            adjustment.connect_page_size_notify(move |_| {
+                let weak_window = weak_window.clone();
+                glib::idle_add_local_once(move || {
                     if let Some(window) = weak_window.upgrade() {
                         window.reapply_media_zoom();
                     }
                 });
+            });
         }
 
         let drag = gtk::GestureDrag::new();
@@ -4612,7 +4671,10 @@ impl ConduitWindow {
         let weak_window = self.downgrade();
         swipe.connect_swipe(move |_, velocity_x, _| {
             if velocity_x.abs() >= 100.0 {
-                if let Some(window) = weak_window.upgrade() {
+                if let Some(window) = weak_window
+                    .upgrade()
+                    .filter(|window| !window.media_image_overflows())
+                {
                     window.navigate_media(if velocity_x < 0.0 { 1 } else { -1 });
                 }
             }
@@ -4622,17 +4684,17 @@ impl ConduitWindow {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak_window = self.downgrade();
+        let surface_stack = viewer.surface_stack.downgrade();
         keys.connect_key_pressed(move |_, key, _, _| {
-            let Some(window) = weak_window.upgrade() else {
-                return glib::Propagation::Proceed;
-            };
-            match key {
-                gtk::gdk::Key::Escape => window.close_media_viewer(),
-                gtk::gdk::Key::Left => window.navigate_media(-1),
-                gtk::gdk::Key::Right => window.navigate_media(1),
-                _ => return glib::Propagation::Proceed,
+            // The timeline shares this stack, also while the viewer is
+            // popped out, and keeps its own keys.
+            let shows_media = surface_stack
+                .upgrade()
+                .is_some_and(|stack| stack.visible_child_name().as_deref() == Some("media"));
+            match weak_window.upgrade() {
+                Some(window) if shows_media => window.media_key_pressed(key),
+                _ => glib::Propagation::Proceed,
             }
-            glib::Propagation::Stop
         });
         viewer.surface_stack.add_controller(keys);
     }
@@ -4655,13 +4717,24 @@ impl ConduitWindow {
             .iter()
             .position(|candidate| candidate.url == item.url)
             .unwrap_or_default();
-        if let Some(viewer) = self.imp().media_viewer.borrow_mut().as_mut() {
+        let popout = {
+            let mut viewer_ref = self.imp().media_viewer.borrow_mut();
+            let Some(viewer) = viewer_ref.as_mut() else {
+                return;
+            };
             viewer.gallery = gallery;
             viewer.index = index;
-            viewer.surface_stack.set_visible_child_name("media");
+            viewer.popout.clone()
+        };
+        if let Some(popout) = popout {
+            popout.present();
+        } else {
+            if let Some(viewer) = self.imp().media_viewer.borrow().as_ref() {
+                viewer.surface_stack.set_visible_child_name("media");
+            }
+            self.imp().message_composer.set_visible(false);
+            self.imp().message_status_label.set_visible(false);
         }
-        self.imp().message_composer.set_visible(false);
-        self.imp().message_status_label.set_visible(false);
         self.load_current_media();
     }
 
@@ -4675,6 +4748,9 @@ impl ConduitWindow {
                 return;
             };
             viewer.title.set_label(&item.name);
+            if let Some(popout) = viewer.popout.as_ref() {
+                popout.set_title(Some(&item.name));
+            }
             viewer.loaded_path = None;
             viewer.image.clear();
             viewer.content_stack.set_visible_child_name("loading");
@@ -4752,6 +4828,8 @@ impl ConduitWindow {
     }
 
     fn close_media_viewer(&self) {
+        self.dock_media_viewer();
+        self.forget_saved_media();
         if let Some(viewer) = self.imp().media_viewer.borrow().as_ref() {
             viewer.image.clear();
             if let Some(child) = viewer.content_stack.child_by_name("video") {
@@ -4769,103 +4847,6 @@ impl ConduitWindow {
         }
         self.imp().message_status_label.set_visible(true);
         self.sync_workspace_chrome();
-        if self.is_fullscreen() {
-            self.unfullscreen();
-        }
-    }
-
-    fn toggle_media_fullscreen(&self) {
-        if self.is_fullscreen() {
-            self.unfullscreen();
-        } else {
-            self.fullscreen();
-        }
-    }
-
-    fn show_media_context_menu(&self, x: f64, y: f64) -> Option<gtk::Popover> {
-        let viewer_ref = self.imp().media_viewer.borrow();
-        let viewer = viewer_ref.as_ref()?;
-        viewer.loaded_path.as_ref()?;
-        let popover = gtk::Popover::new();
-        popover.set_parent(&viewer.content_stack);
-        popover.set_has_arrow(true);
-        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        menu.set_margin_top(6);
-        menu.set_margin_bottom(6);
-        menu.set_margin_start(6);
-        menu.set_margin_end(6);
-        let save = gtk::Button::with_label("Save As…");
-        save.add_css_class("flat");
-        let weak_window = self.downgrade();
-        let popover_for_save = popover.clone();
-        save.connect_clicked(move |_| {
-            popover_for_save.popdown();
-            if let Some(window) = weak_window.upgrade() {
-                window.save_current_media();
-            }
-        });
-        menu.append(&save);
-        popover.set_child(Some(&menu));
-        popover.popup();
-        Some(popover)
-    }
-
-    fn save_current_media(&self) {
-        let (source, name) = {
-            let viewer_ref = self.imp().media_viewer.borrow();
-            let Some(viewer) = viewer_ref.as_ref() else {
-                return;
-            };
-            let Some(source) = viewer.loaded_path.clone() else {
-                self.set_status("Media is still loading");
-                return;
-            };
-            let name = viewer
-                .gallery
-                .get(viewer.index)
-                .map(|item| item.name.clone())
-                .unwrap_or_else(|| "media".to_string());
-            let name = PathBuf::from(name)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("media")
-                .to_string();
-            (source, name)
-        };
-        let dialog = gtk::FileDialog::builder()
-            .title("Save Media As")
-            .initial_name(&name)
-            .accept_label("Save")
-            .modal(true)
-            .build();
-        let weak_window = self.downgrade();
-        dialog.save(Some(self), None::<&gio::Cancellable>, move |result| {
-            let Ok(destination) = result else {
-                return;
-            };
-            if let Some(window) = weak_window.upgrade() {
-                let source = gio::File::for_path(&source);
-                let weak_window = window.downgrade();
-                source.copy_async(
-                    &destination,
-                    gio::FileCopyFlags::OVERWRITE,
-                    glib::Priority::DEFAULT,
-                    None::<&gio::Cancellable>,
-                    None,
-                    move |result| {
-                        if let Some(window) = weak_window.upgrade() {
-                            match result {
-                                Ok(()) => window.set_status("Media saved"),
-                                Err(error) => {
-                                    window.set_status(&format!("Could not save media: {error}"))
-                                }
-                            }
-                        }
-                    },
-                );
-            }
-        });
     }
 
     fn present_loaded_media(&self, path: PathBuf, mime_type: &str) {
@@ -5133,6 +5114,9 @@ impl ConduitWindow {
                 return glib::Propagation::Stop;
             }
             window.flush_persistent_state();
+            if window.media_popped_out() {
+                window.close_media_viewer();
+            }
             glib::Propagation::Proceed
         });
         self.connect_widget(&imp.connect_button.get(), |window| window.start_auth());
@@ -10456,17 +10440,32 @@ impl ConduitWindow {
         path: &Path,
         done: impl FnOnce(&Self, ExternalLaunch) + 'static,
     ) {
-        let weak_window = self.downgrade();
         let file = gio::File::for_path(path);
-        gtk::FileLauncher::new(Some(&file)).launch(
-            Some(self),
-            gio::Cancellable::NONE,
-            move |result| {
-                if let Some(window) = weak_window.upgrade() {
-                    done(&window, result.into());
-                }
-            },
-        );
+        self.launch_file(&file, FileLaunch::Open, self.upcast_ref(), done);
+    }
+
+    /// Opens `file`, or the folder it is in, with any chooser shown over
+    /// `parent`.
+    fn launch_file(
+        &self,
+        file: &gio::File,
+        launch: FileLaunch,
+        parent: &gtk::Window,
+        done: impl FnOnce(&Self, ExternalLaunch) + 'static,
+    ) {
+        let weak_window = self.downgrade();
+        let done = move |result: Result<(), glib::Error>| {
+            if let Some(window) = weak_window.upgrade() {
+                done(&window, result.into());
+            }
+        };
+        let launcher = gtk::FileLauncher::new(Some(file));
+        match launch {
+            FileLaunch::Open => launcher.launch(Some(parent), gio::Cancellable::NONE, done),
+            FileLaunch::ShowInFolder => {
+                launcher.open_containing_folder(Some(parent), gio::Cancellable::NONE, done)
+            }
+        }
     }
 
     fn copy_message_text(&self, channel_id: &str, ts: &str) {
@@ -16021,6 +16020,8 @@ fn load_application_settings() -> gio::Settings {
 }
 
 mod canvas_tabs;
+mod media_popout;
+mod media_save;
 
 #[cfg(test)]
 mod tests;
