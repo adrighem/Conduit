@@ -29,6 +29,7 @@ src/thread_pane.rs
 src/timeline/row.rs
 src/timeline_document_widget.rs
 src/timeline_message_widget.rs
+src/timeline/quick_actions.rs
 src/window.rs
 src/window/canvas_tabs.rs
 src/window/media_save.rs

@@ -35,6 +35,8 @@ pub(crate) enum TimelineAction {
         add: bool,
     },
     ForwardMessage(String),
+    /// Ask to delete one of the user's own messages.
+    DeleteMessage(String),
     /// Download a non-media file attachment and open it with the default app.
     DownloadFile {
         url: String,
@@ -81,7 +83,11 @@ pub(crate) enum TimelineAction {
 
 #[derive(Clone, Debug)]
 pub enum HoverEvent {
-    Enter { row: Widget, ts: String },
+    Enter {
+        row: Widget,
+        ts: String,
+        can_delete: bool,
+    },
     Leave,
 }
 

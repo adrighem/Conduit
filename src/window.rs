@@ -2998,6 +2998,7 @@ enum RuntimeFailureRecovery {
         channel_id: String,
         message_ts: String,
     },
+    DeleteMessage,
     Reaction {
         channel_id: String,
         thread_ts: Option<String>,
@@ -3084,6 +3085,7 @@ fn runtime_failure_recovery(context: &OperationContext) -> RuntimeFailureRecover
                 message_ts: ts.clone(),
             }
         }
+        (RuntimeOperation::DeleteMessage, _) => RuntimeFailureRecovery::DeleteMessage,
         (
             RuntimeOperation::Reaction,
             RuntimeTarget::Message {
@@ -3839,6 +3841,40 @@ impl ConduitWindow {
             self.rerender_current_main_messages();
             self.rerender_current_thread();
         }
+        if previous.phase == RealtimePhase::Reconnecting && status.phase == RealtimePhase::Online {
+            self.reload_visible_messages();
+        }
+    }
+
+    /// Fetches what is on screen again after a reconnect: Slack does not
+    /// replay the posts, edits and deletes sent while the connection was
+    /// down. Other conversations are fetched when they are selected.
+    fn reload_visible_messages(&self) {
+        let Some(channel_id) = self.visible_channel_id() else {
+            return;
+        };
+        let (load_history, thread_ts) = {
+            let mut view = self.imp().workspace.view.borrow_mut();
+            // A linked message keeps its context view; a reload would end it.
+            let load_history =
+                !view.has_channel_context(&channel_id) && view.begin_history_request(&channel_id);
+            let thread_ts = view
+                .selected_thread_target()
+                .map(|(_, thread_ts)| thread_ts.to_string())
+                .filter(|thread_ts| {
+                    !view.has_thread_context(&channel_id, thread_ts)
+                        && view.begin_thread_history_request()
+                });
+            (load_history, thread_ts)
+        };
+        if load_history {
+            self.send_command(RuntimeCommand::LoadHistory {
+                channel_id: channel_id.clone(),
+            });
+        }
+        if let Some(ts) = thread_ts {
+            self.send_command(RuntimeCommand::LoadThread { channel_id, ts });
+        }
     }
 
     fn setup_adaptive_layout(&self) {
@@ -4124,6 +4160,11 @@ impl ConduitWindow {
             TimelineAction::ForwardMessage(ts) => {
                 if let Some(channel_id) = self.visible_channel_id() {
                     self.forward_message(&channel_id, &ts);
+                }
+            }
+            TimelineAction::DeleteMessage(ts) => {
+                if let Some(channel_id) = self.visible_channel_id() {
+                    self.confirm_delete_message(&channel_id, &ts);
                 }
             }
             TimelineAction::DownloadFile { url, name } => {
@@ -10511,6 +10552,52 @@ impl ConduitWindow {
         self.copy_to_clipboard(&permalink, "Copied message link");
     }
 
+    /// Asks before deleting: Slack cannot restore a message.
+    fn confirm_delete_message(&self, channel_id: &str, ts: &str) {
+        let Some(message) = self.find_message(channel_id, ts) else {
+            self.set_status(&gettext("Message is no longer loaded"));
+            return;
+        };
+        if !message.deletable_by(self.imp().current_user_id.borrow().as_deref()) {
+            return;
+        }
+        let dialog = adw::AlertDialog::builder()
+            .heading(gettext("Delete message?"))
+            .body(gettext(
+                "It is deleted for everyone in this conversation. This cannot be undone.",
+            ))
+            .default_response("cancel")
+            .close_response("cancel")
+            .build();
+        dialog.add_response("cancel", &gettext("Cancel"));
+        dialog.add_response("delete", &gettext("Delete"));
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        let channel_id = channel_id.to_string();
+        let weak_window = self.downgrade();
+        dialog.connect_response(Some("delete"), move |_, _| {
+            if let Some(window) = weak_window.upgrade() {
+                window.delete_message(&channel_id, &message);
+            }
+        });
+        dialog.present(Some(self));
+    }
+
+    fn delete_message(&self, channel_id: &str, message: &SlackMessage) {
+        let editing = self
+            .imp()
+            .message_edit
+            .borrow()
+            .as_ref()
+            .is_some_and(|edit| edit.channel_id == channel_id && edit.original.ts == message.ts);
+        if editing {
+            self.exit_message_edit(None, "abandoned");
+        }
+        self.send_command(RuntimeCommand::DeleteMessage {
+            channel_id: channel_id.to_string(),
+            message: Box::new(message.clone()),
+        });
+    }
+
     fn forward_message(&self, channel_id: &str, ts: &str) {
         let source_channel_id = channel_id.to_string();
         let message_ts = ts.to_string();
@@ -11267,6 +11354,9 @@ impl ConduitWindow {
                     self.set_status(error);
                 }
             }
+            RuntimeFailureRecovery::DeleteMessage => self.set_status(
+                &gettext("Could not delete message: {error}").replace("{error}", error),
+            ),
             RuntimeFailureRecovery::UpdateMessage {
                 channel_id,
                 message_ts,

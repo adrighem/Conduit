@@ -213,6 +213,8 @@ defensively and falls back to normal Web API refreshes when needed.
   states, common Block Kit and bot attachments, code blocks, media previews, and
   custom emoji. Messages forwarded from conversations you cannot open are marked
   "From a private conversation".
+- Deleting your own messages from the message's **More actions** menu, after a
+  confirmation.
 - Workspace message search with Type (all messages, direct messages, People or
   Channels), From, In and Last 7 days filters (Slack applies all but People and
   Channels, which match names in the local directory), source-message
@@ -245,8 +247,6 @@ release changes.
   of its members has a starred 1:1 DM. Group DMs are listed only when selected,
   unread, starred or last active within 4 hours. Slack's separate paid-plan VIP preference
   is not available through the public API.
-- Conduit renders edited and deleted message states but does not yet provide message
-  editing or deletion controls.
 - Rich composer formatting, typing indicators, general live presence, sidebar
   avatars, canvas editing, workflows, custom sidebar sections, and full Slack
   administration are not implemented.

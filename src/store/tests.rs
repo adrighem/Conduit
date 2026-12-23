@@ -3907,6 +3907,7 @@ fn history_and_thread_deltas_merge_successively_without_full_replaces() {
                             text: Some("page 1 message".into()),
                             ..Default::default()
                         }],
+                        removed: Vec::new(),
                     }],
                 )
                 .unwrap(),
@@ -3931,6 +3932,7 @@ fn history_and_thread_deltas_merge_successively_without_full_replaces() {
                             text: Some("page 2 message".into()),
                             ..Default::default()
                         }],
+                        removed: Vec::new(),
                     }],
                 )
                 .unwrap(),
@@ -3942,6 +3944,26 @@ fn history_and_thread_deltas_merge_successively_without_full_replaces() {
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].ts, "2.0");
         assert_eq!(history[1].ts, "1.0");
+
+        // A page that proves 2.0 deleted removes it
+        let revision2 = revision2.successor();
+        store
+            .execute_store_batch(
+                StoreBatch::new(
+                    revision2,
+                    vec![StoreChange::HistoryDelta {
+                        channel_id: "C123".into(),
+                        messages: Vec::new(),
+                        removed: vec!["2.0".into()],
+                    }],
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let history = store.load_history("C123").await.unwrap().unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].ts, "1.0");
 
         // Thread delta for replies
         let revision3 = revision2.successor();

@@ -4481,6 +4481,57 @@ pub(super) mod graphical {
     }
 
     #[test]
+    fn reconnect_reloads_the_visible_conversation_once() {
+        run_gtk_test(|| {
+            let window = crate::window::media_popout::tests::graphical::test_window();
+            let history_loads = || {
+                window
+                    .imp()
+                    .test_runtime
+                    .borrow()
+                    .as_ref()
+                    .expect("inert test runtime")
+                    .take_navigation_commands()
+                    .into_iter()
+                    .filter(|command| {
+                        matches!(
+                            command,
+                            RuntimeCommand::LoadHistory { channel_id } if channel_id == "C1"
+                        )
+                    })
+                    .count()
+            };
+            let transport = RealtimeTransport::BrowserSession;
+            let finish_load = || {
+                window
+                    .imp()
+                    .workspace
+                    .view
+                    .borrow_mut()
+                    .complete_history_load("C1", false, None, false, false);
+            };
+            history_loads();
+            finish_load();
+
+            // The first connection follows the initial load.
+            window.set_realtime_status(RealtimeStatus::connecting(transport));
+            window.set_realtime_status(RealtimeStatus::online(transport));
+            assert_eq!(history_loads(), 0);
+
+            window.set_realtime_status(RealtimeStatus::reconnecting(transport));
+            assert_eq!(history_loads(), 0);
+            window.set_realtime_status(RealtimeStatus::online(transport));
+            assert_eq!(history_loads(), 1);
+
+            // Dropping again before that load finished queues no second one.
+            window.set_realtime_status(RealtimeStatus::reconnecting(transport));
+            window.set_realtime_status(RealtimeStatus::online(transport));
+            assert_eq!(history_loads(), 0);
+            window.destroy();
+        });
+    }
+
+    #[test]
     fn viewer_ignores_a_result_that_lands_after_it_was_closed() {
         run_gtk_test(|| {
             let _ = adw::init();

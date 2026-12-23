@@ -187,6 +187,10 @@ pub enum RuntimeCommand {
         text: String,
         blocks_json: Option<String>,
     },
+    DeleteMessage {
+        channel_id: String,
+        message: Box<SlackMessage>,
+    },
     SetReaction {
         channel_id: String,
         ts: String,
@@ -289,6 +293,7 @@ pub enum RuntimeOperation {
     PostMessage,
     ExecuteSlashCommand,
     UpdateMessage,
+    DeleteMessage,
     Reaction,
     Saved,
     ConversationStar,

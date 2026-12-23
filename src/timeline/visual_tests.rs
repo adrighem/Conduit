@@ -234,6 +234,7 @@ mod graphical {
                 current_popover: &Rc::new(RefCell::new(None)),
                 bar_motion: &gtk::EventControllerMotion::new(),
                 can_mark_unread: true,
+                can_delete: true,
             };
             rebuild_quick_bar(
                 &quick_bar,
