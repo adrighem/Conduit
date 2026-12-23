@@ -35,6 +35,8 @@ pub(crate) enum TimelineAction {
         add: bool,
     },
     ForwardMessage(String),
+    /// Load one of the user's own messages into the composer to edit it.
+    EditMessage(String),
     /// Ask to delete one of the user's own messages.
     DeleteMessage(String),
     /// Download a non-media file attachment and open it with the default app.
@@ -81,12 +83,28 @@ pub(crate) enum TimelineAction {
     },
 }
 
+/// What the user may do to a message because they wrote it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnMessageActions {
+    pub can_edit: bool,
+    pub can_delete: bool,
+}
+
+impl OwnMessageActions {
+    pub(crate) fn of(message: &crate::models::SlackMessage, user_id: Option<&str>) -> Self {
+        Self {
+            can_edit: message.editable_by(user_id),
+            can_delete: message.deletable_by(user_id),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum HoverEvent {
     Enter {
         row: Widget,
         ts: String,
-        can_delete: bool,
+        own: OwnMessageActions,
     },
     Leave,
 }

@@ -213,8 +213,8 @@ defensively and falls back to normal Web API refreshes when needed.
   states, common Block Kit and bot attachments, code blocks, media previews, and
   custom emoji. Messages forwarded from conversations you cannot open are marked
   "From a private conversation".
-- Deleting your own messages from the message's **More actions** menu, after a
-  confirmation.
+- Editing and deleting your own messages from the message's **More actions** menu.
+  Deleting asks for confirmation.
 - Workspace message search with Type (all messages, direct messages, People or
   Channels), From, In and Last 7 days filters (Slack applies all but People and
   Channels, which match names in the local directory), source-message
@@ -358,6 +358,7 @@ links remain in the browser unless Slack or the browser hands off a `slack://` U
 | Search workspace messages | `Ctrl+F` |
 | Messages / Unreads / Files / Later (legacy stars) | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` |
 | Focus composer | `Ctrl+M` |
+| Edit your last message (from an empty composer) | `Ctrl+Up` |
 | Upload file | `Ctrl+O` |
 | Back / forward through visited conversations and views | `Alt+Left` / `Alt+Right` |
 | Close thread | `Ctrl+Shift+W` |

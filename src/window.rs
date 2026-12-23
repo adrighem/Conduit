@@ -2800,11 +2800,8 @@ fn latest_editable_message<T: std::borrow::Borrow<SlackMessage> + Clone>(
         .iter()
         .find(|message| {
             let msg = message.borrow();
-            msg.author_user_id() == Some(current_user_id)
+            msg.editable_by(Some(current_user_id))
                 && (target == ComposerTarget::Thread || !msg.is_thread_reply())
-                && matches!(msg.subtype.as_deref(), None | Some("me_message"))
-                && !msg.ts.trim().is_empty()
-                && !msg.body_text().trim().is_empty()
         })
         .cloned()
 }
@@ -4161,6 +4158,9 @@ impl ConduitWindow {
                 if let Some(channel_id) = self.visible_channel_id() {
                     self.forward_message(&channel_id, &ts);
                 }
+            }
+            TimelineAction::EditMessage(ts) => {
+                self.edit_message_from_menu(ComposerTarget::Message, &ts);
             }
             TimelineAction::DeleteMessage(ts) => {
                 if let Some(channel_id) = self.visible_channel_id() {
@@ -6355,12 +6355,44 @@ impl ConduitWindow {
         }
     }
 
-    fn start_message_edit(&self, target: ComposerTarget) -> bool {
-        if self.message_edit_is_active() || !self.composer_send_button(target).is_sensitive() {
-            return false;
+    fn composer_holds_draft(&self, target: ComposerTarget) -> bool {
+        let draft = self.composer_rich_draft(target);
+        !draft.text.is_empty() || !draft.attachments.is_empty()
+    }
+
+    /// Edits the message `ts` in `target`'s composer, or says what is in the
+    /// way. A draft is never replaced.
+    fn edit_message_from_menu(&self, target: ComposerTarget, ts: &str) {
+        let Some(channel_id) = self.visible_channel_id() else {
+            return;
+        };
+        if self.message_edit_is_active() {
+            self.set_status(&gettext("Finish or cancel the current edit first."));
+            return;
         }
-        let current_draft = self.composer_rich_draft(target);
-        if !current_draft.text.is_empty() || !current_draft.attachments.is_empty() {
+        if self.composer_holds_draft(target) {
+            self.set_status(&gettext("Send or clear your draft before editing."));
+            return;
+        }
+        if !self.composer_send_button(target).is_sensitive() {
+            self.set_status(&gettext("Wait for the current message to finish sending."));
+            return;
+        }
+        let Some(original) = self.find_message(&channel_id, ts) else {
+            self.set_status(&gettext("Message is no longer loaded"));
+            return;
+        };
+        if original.editable_by(self.imp().current_user_id.borrow().as_deref()) {
+            self.begin_message_edit(target, channel_id, original);
+        }
+    }
+
+    /// Edits the latest own message, from the composer's Ctrl+Up.
+    fn start_message_edit(&self, target: ComposerTarget) -> bool {
+        if self.message_edit_is_active()
+            || !self.composer_send_button(target).is_sensitive()
+            || self.composer_holds_draft(target)
+        {
             return false;
         }
         let Some(channel_id) = self.visible_channel_id() else {
@@ -6400,6 +6432,15 @@ impl ConduitWindow {
             self.set_status(&error_msg);
             return false;
         };
+        self.begin_message_edit(target, channel_id, original)
+    }
+
+    fn begin_message_edit(
+        &self,
+        target: ComposerTarget,
+        channel_id: String,
+        original: Arc<SlackMessage>,
+    ) -> bool {
         // Mentions of users and user groups both resolve to `@label`.
         let directory = &self.imp().workspace.user_directory;
         let mut mention_names = directory.user_names.borrow().as_ref().clone();
@@ -14034,8 +14075,16 @@ impl ConduitWindow {
             let thread_native_timeline = self.thread_pane().ensure_native_timeline();
             let window_weak = self.downgrade();
             thread_native_timeline.set_on_action(move |action| {
-                if let Some(window) = window_weak.upgrade() {
-                    window.handle_timeline_action(action);
+                use crate::timeline_message_widget::TimelineAction;
+                let Some(window) = window_weak.upgrade() else {
+                    return;
+                };
+                match action {
+                    // Replies are edited in the thread's own composer.
+                    TimelineAction::EditMessage(ts) => {
+                        window.edit_message_from_menu(ComposerTarget::Thread, &ts);
+                    }
+                    action => window.handle_timeline_action(action),
                 }
             });
             thread_native_timeline.set_window_active(self.is_active());

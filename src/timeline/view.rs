@@ -646,11 +646,7 @@ impl NativeTimelineView {
             let on_action_for_hover = on_action.clone();
             let read_mark_target = read_mark_target.clone();
             Rc::new(move |event| match event {
-                HoverEvent::Enter {
-                    row,
-                    ts,
-                    can_delete,
-                } => {
+                HoverEvent::Enter { row, ts, own } => {
                     hover_generation.set(hover_generation.get().wrapping_add(1));
                     // Overlay/hit-test boundary jitter right at the bar's own
                     // edge (e.g. over the overflow button) can fire a spurious
@@ -697,7 +693,7 @@ impl NativeTimelineView {
                                 hovered: &hovered,
                                 current_popover: &current_popover,
                                 bar_motion: &bar_motion,
-                                can_delete,
+                                own,
                                 // Thread read state is local-only,
                                 // so only conversations rewind.
                                 can_mark_unread: read_mark_target

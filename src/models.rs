@@ -1387,6 +1387,13 @@ impl SlackMessage {
         non_empty(self.user.as_deref())
     }
 
+    /// Whether `user_id` wrote this message and may edit its text.
+    pub(crate) fn editable_by(&self, user_id: Option<&str>) -> bool {
+        self.deletable_by(user_id)
+            && matches!(self.subtype.as_deref(), None | Some("me_message"))
+            && !self.body_text().trim().is_empty()
+    }
+
     /// Whether `user_id` wrote this message and may delete it. Joins, topic
     /// changes and other system messages name a user but are not theirs, and
     /// ephemeral ones do not exist on the server.
