@@ -216,7 +216,9 @@ defensively and falls back to normal Web API refreshes when needed.
 - Workspace message search with Type (all messages, direct messages, People or
   Channels), From, In and Last 7 days filters (Slack applies all but People and
   Channels, which match names in the local directory), source-message
-  navigation, Slack permalink handling, and an internal image and video viewer.
+  navigation, Slack permalink handling, and an internal image and video viewer
+  that zooms images past the pane size and can pop out into its own maximized
+  window. Saved media can be opened, or shown in its folder, from the viewer.
 - Canvas tabs: a conversation's Slack canvases appear as tabs next to Messages,
   named after the canvas, and render read-only with native widgets (headings,
   lists, check lists, tables, code, images). An open canvas stays fresh while the
