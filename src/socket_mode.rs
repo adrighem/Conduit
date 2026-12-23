@@ -21,6 +21,9 @@ const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const WEBSOCKET_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const WEBSOCKET_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Browser RTM connections carry nothing while the workspace is quiet, so
+/// Slack asks clients to ping. The pong counts as traffic for the idle check.
+const BROWSER_PING_INTERVAL: Duration = Duration::from_secs(10);
 const WEBSOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,13 +198,16 @@ where
         .context("failed to connect Slack Socket Mode WebSocket")?;
     on_connected();
 
-    loop {
-        let message = tokio::time::timeout(WEBSOCKET_IDLE_TIMEOUT, socket.next())
-            .await
-            .context("Slack Socket Mode WebSocket became idle")?;
-        let Some(message) = message else {
-            break;
-        };
+    let ping_interval = (protocol == RealtimeProtocol::BrowserRtm).then_some(BROWSER_PING_INTERVAL);
+    let mut last_ping_id = 0;
+    while let Some(message) = next_message(
+        &mut socket,
+        ping_interval,
+        WEBSOCKET_IDLE_TIMEOUT,
+        &mut last_ping_id,
+    )
+    .await?
+    {
         match message.context("failed to read Slack Socket Mode WebSocket message")? {
             Message::Text(text) => {
                 if let Some(disconnect) = handle_text_message_with_deadline(
@@ -243,6 +249,42 @@ where
     }
 
     Ok(SocketModeDisconnect::ConnectionClosed)
+}
+
+/// Waits for the next frame, sending an RTM ping after every `ping_interval`
+/// without one. Fails once nothing arrived for `idle_timeout`.
+async fn next_message<S, E>(
+    socket: &mut S,
+    ping_interval: Option<Duration>,
+    idle_timeout: Duration,
+    last_ping_id: &mut u64,
+) -> Result<Option<std::result::Result<Message, E>>>
+where
+    S: futures_util::Stream<Item = std::result::Result<Message, E>>
+        + Sink<Message, Error = E>
+        + Unpin,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let started = tokio::time::Instant::now();
+    loop {
+        let remaining = idle_timeout.saturating_sub(started.elapsed());
+        let wait = ping_interval.map_or(remaining, |interval| interval.min(remaining));
+        if let Ok(message) = tokio::time::timeout(wait, socket.next()).await {
+            return Ok(message);
+        }
+        if started.elapsed() >= idle_timeout {
+            return Err(anyhow!("Slack Socket Mode WebSocket became idle"));
+        }
+        *last_ping_id += 1;
+        let ping = serde_json::json!({ "id": *last_ping_id, "type": "ping" }).to_string();
+        tokio::time::timeout(
+            WEBSOCKET_WRITE_TIMEOUT,
+            socket.send(Message::Text(ping.into())),
+        )
+        .await
+        .context("timed out sending Slack browser RTM ping")?
+        .context("failed to send Slack browser RTM ping")?;
+    }
 }
 
 async fn handle_text_message_with_deadline<S, F, Fut>(
@@ -740,6 +782,104 @@ mod tests {
         ) -> Poll<Result<(), Self::Error>> {
             Poll::Ready(Ok(()))
         }
+    }
+
+    /// Quiet unless pinged: answers each ping with a pong when `answers`.
+    #[derive(Default)]
+    struct QuietSocket {
+        answers: bool,
+        pings: Vec<Value>,
+        pending_pong: bool,
+    }
+
+    impl futures_util::Stream for QuietSocket {
+        type Item = Result<Message, std::io::Error>;
+
+        fn poll_next(
+            mut self: Pin<&mut Self>,
+            _context: &mut TaskContext<'_>,
+        ) -> Poll<Option<Self::Item>> {
+            if std::mem::take(&mut self.pending_pong) {
+                return Poll::Ready(Some(Ok(Message::Text(r#"{"type":"pong"}"#.into()))));
+            }
+            Poll::Pending
+        }
+    }
+
+    impl Sink<Message> for QuietSocket {
+        type Error = std::io::Error;
+
+        fn poll_ready(
+            self: Pin<&mut Self>,
+            _context: &mut TaskContext<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(mut self: Pin<&mut Self>, message: Message) -> Result<(), Self::Error> {
+            let ping = serde_json::from_str(message.to_text().expect("text ping")).expect("json");
+            self.pings.push(ping);
+            self.pending_pong = self.answers;
+            Ok(())
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _context: &mut TaskContext<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: Pin<&mut Self>,
+            _context: &mut TaskContext<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn quiet_browser_connection_is_kept_alive_by_pings() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let interval = Some(Duration::from_millis(5));
+        runtime.block_on(async {
+            let mut socket = QuietSocket {
+                answers: true,
+                ..Default::default()
+            };
+            let mut id = 0;
+            for _ in 0..2 {
+                let pong = next_message(&mut socket, interval, Duration::from_secs(5), &mut id)
+                    .await
+                    .expect("answered pings keep the connection")
+                    .expect("open")
+                    .expect("frame");
+                assert_eq!(pong.to_text().expect("text"), r#"{"type":"pong"}"#);
+            }
+            assert_eq!(
+                socket.pings,
+                [
+                    serde_json::json!({"id": 1, "type": "ping"}),
+                    serde_json::json!({"id": 2, "type": "ping"})
+                ]
+            );
+
+            // A dead connection still times out, and Socket Mode never pings.
+            let idle = Duration::from_millis(40);
+            let mut dead = QuietSocket::default();
+            assert!(next_message(&mut dead, interval, idle, &mut id)
+                .await
+                .is_err());
+            assert!(!dead.pings.is_empty());
+            let mut socket_mode = QuietSocket::default();
+            assert!(next_message(&mut socket_mode, None, idle, &mut id)
+                .await
+                .is_err());
+            assert!(socket_mode.pings.is_empty());
+        });
     }
 
     fn payload(event: Value) -> Value {

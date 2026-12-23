@@ -948,6 +948,7 @@ pub(crate) fn build_timeline_message_widget_with_root(
         let motion = gtk::EventControllerMotion::new();
         let cb_enter = cb.clone();
         let ts = message.ts.clone();
+        let can_delete = message.deletable_by(context.current_user_id.as_deref());
         motion.connect_enter(move |motion, _, _| {
             let Some(row) = motion.widget() else {
                 return;
@@ -955,6 +956,7 @@ pub(crate) fn build_timeline_message_widget_with_root(
             cb_enter(HoverEvent::Enter {
                 row,
                 ts: ts.clone(),
+                can_delete,
             });
         });
         let cb_leave = cb.clone();

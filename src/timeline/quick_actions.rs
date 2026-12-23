@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gettextrs::gettext;
 use gtk::prelude::*;
 use gtk::{Box, Button, Orientation};
 
@@ -21,6 +22,8 @@ pub(crate) struct QuickBarState<'a> {
     pub(crate) current_popover: &'a Rc<RefCell<Option<gtk::Popover>>>,
     pub(crate) bar_motion: &'a gtk::EventControllerMotion,
     pub(crate) can_mark_unread: bool,
+    /// Whether the hovered message is the user's own to delete.
+    pub(crate) can_delete: bool,
 }
 
 /// What the quick bar's buttons were built from.
@@ -37,6 +40,9 @@ struct QuickBarKey {
 #[derive(Default)]
 pub(crate) struct QuickBarCache {
     target: Rc<RefCell<String>>,
+    /// Differs per message, so the menu reads it when it opens instead of
+    /// the bar being rebuilt for it.
+    can_delete: Rc<Cell<bool>>,
     built: RefCell<Option<QuickBarKey>>,
 }
 
@@ -56,6 +62,7 @@ pub(crate) fn show_quick_bar_for(
     state: &QuickBarState<'_>,
 ) {
     ts.clone_into(&mut cache.target.borrow_mut());
+    cache.can_delete.set(state.can_delete);
     let unchanged = cache.built.borrow().as_ref().is_some_and(|built| {
         built.recent_reactions == context.recent_reactions
             && Arc::ptr_eq(&built.custom_emojis, &context.custom_emojis)
@@ -72,6 +79,7 @@ pub(crate) fn show_quick_bar_for(
     build_quick_bar(
         quick_bar,
         &cache.target,
+        &cache.can_delete,
         &crate::message_markup::recent_reactions(context),
         context,
         state,
@@ -89,7 +97,8 @@ pub(crate) fn rebuild_quick_bar(
     state: &QuickBarState<'_>,
 ) {
     let target = Rc::new(RefCell::new(ts.to_string()));
-    build_quick_bar(quick_bar, &target, reactions, context, state);
+    let can_delete = Rc::new(Cell::new(state.can_delete));
+    build_quick_bar(quick_bar, &target, &can_delete, reactions, context, state);
 }
 
 /// Builds `quick_bar`'s buttons; each acts on the message `target` names
@@ -97,6 +106,7 @@ pub(crate) fn rebuild_quick_bar(
 fn build_quick_bar(
     quick_bar: &Box,
     target: &Rc<RefCell<String>>,
+    can_delete: &Rc<Cell<bool>>,
     reactions: &[crate::emoji::EmojiEntry],
     context: &MessageRenderContext,
     state: &QuickBarState<'_>,
@@ -110,6 +120,7 @@ fn build_quick_bar(
         current_popover,
         bar_motion,
         can_mark_unread,
+        can_delete: _,
     } = *state;
     // Pop down any open popover before removing its parent menu button.
     let existing_popover = current_popover.borrow().clone();
@@ -322,15 +333,41 @@ fn build_quick_bar(
         popover_box.append(&unread_btn);
     }
 
+    let delete_btn = Button::with_label(&gettext("Delete message…"));
+    delete_btn.set_focus_on_click(false);
+    delete_btn.add_css_class("flat");
+    delete_btn.add_css_class("error");
+    delete_btn.set_visible(can_delete.get());
+    {
+        let target = menu_target.clone();
+        let on_action = on_action.clone();
+        let popover_weak = popover.downgrade();
+        delete_btn.connect_clicked(move |_| {
+            dispatch_timeline_action(
+                &on_action,
+                TimelineAction::DeleteMessage(target.borrow().clone()),
+            );
+            if let Some(p) = popover_weak.upgrade() {
+                p.popdown();
+            }
+        });
+    }
+    popover_box.append(&delete_btn);
+
     popover.set_child(Some(&popover_box));
     *current_popover.borrow_mut() = Some(popover.clone());
 
     {
         let target = target.clone();
+        let can_delete = can_delete.clone();
+        let delete_btn_weak = delete_btn.downgrade();
         let hover_generation = hover_generation.clone();
         popover.connect_show(move |p| {
             hover_generation.set(hover_generation.get().wrapping_add(1));
             menu_target.replace(target.borrow().clone());
+            if let Some(button) = delete_btn_weak.upgrade() {
+                button.set_visible(can_delete.get());
+            }
             crate::debug::log(
                 "quickbar",
                 &format!("popover show is_visible={}", p.is_visible()),

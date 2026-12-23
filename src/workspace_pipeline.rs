@@ -112,7 +112,54 @@ impl ConversationRefresh {
 pub(crate) struct MessagePage {
     pub(crate) messages: Vec<SlackMessage>,
     pub(crate) next_cursor: Option<String>,
+    /// Holds the whole timeline: a known message it lacks was deleted.
     pub(crate) complete: bool,
+    /// Holds the newest messages, so nothing it lacks is newer than it.
+    pub(crate) newest: bool,
+}
+
+/// The timestamps a partial channel history page speaks for. Slack returns a
+/// contiguous run, so a known message inside it that the page lacks was
+/// deleted, for example while the realtime connection was down.
+struct PageRange {
+    oldest: String,
+    /// `None` when the page holds the newest messages.
+    newest: Option<String>,
+    present: HashSet<String>,
+}
+
+impl PageRange {
+    fn of(page: &MessagePage) -> Option<Self> {
+        let mut timestamps = page.messages.iter().map(|message| message.ts.as_str());
+        let first = timestamps.next()?;
+        let (mut oldest, mut newest) = (first, first);
+        for ts in timestamps {
+            if slack_timestamp_is_after(oldest, ts) {
+                oldest = ts;
+            }
+            if slack_timestamp_is_after(ts, newest) {
+                newest = ts;
+            }
+        }
+        Some(Self {
+            oldest: oldest.to_string(),
+            newest: (!page.newest).then(|| newest.to_string()),
+            present: page
+                .messages
+                .iter()
+                .map(|message| message.ts.clone())
+                .collect(),
+        })
+    }
+
+    fn proves_deleted(&self, ts: &str) -> bool {
+        slack_timestamp_is_after(ts, &self.oldest)
+            && self
+                .newest
+                .as_deref()
+                .is_none_or(|newest| slack_timestamp_is_after(newest, ts))
+            && !self.present.contains(ts)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -726,6 +773,8 @@ pub(crate) enum StoreChange {
     HistoryDelta {
         channel_id: String,
         messages: Vec<SlackMessage>,
+        /// Timestamps of messages the page proved deleted.
+        removed: Vec<String>,
     },
     HistoryRemoved {
         channel_id: String,
@@ -1608,6 +1657,11 @@ impl WorkspaceCoordinator {
         let base_revision = snapshot.base_revision();
         let page = snapshot.into_data();
         let page_complete = page.complete;
+        // Thread pages repeat the root, so they are no contiguous run.
+        let page_range = match &target {
+            TimelineTarget::Channel(_) if !page_complete => PageRange::of(&page),
+            _ => None,
+        };
         let revision = self.next_revision();
         let incoming = page
             .messages
@@ -1655,22 +1709,30 @@ impl WorkspaceCoordinator {
                 accepted_messages.push(message.clone());
             }
         }
-        if page_complete {
-            let removed = timeline
+        let mut removed = Vec::new();
+        if page_complete || page_range.is_some() {
+            removed = timeline
                 .messages
                 .iter()
                 .filter(|(message_ts, entry)| {
+                    let absent = match &page_range {
+                        Some(range) => range.proves_deleted(message_ts),
+                        None => !incoming.contains_key(*message_ts),
+                    };
                     // History never returns ephemerals, so absence is no deletion.
-                    !incoming.contains_key(*message_ts)
+                    absent
                         && entry.revision <= base_revision
                         && entry.value.is_ephemeral != Some(true)
                 })
                 .map(|(message_ts, _)| message_ts.clone())
                 .collect::<Vec<_>>();
-            for message_ts in removed {
-                timeline.messages.remove(&message_ts);
+            removed.sort();
+            for message_ts in &removed {
+                timeline.messages.remove(message_ts);
                 timeline.tombstones.insert(message_ts.clone(), revision);
-                changes.push(MessageChange::Remove { message_ts });
+                changes.push(MessageChange::Remove {
+                    message_ts: message_ts.clone(),
+                });
             }
         }
         let timeline_changed = !changes.is_empty();
@@ -1680,7 +1742,11 @@ impl WorkspaceCoordinator {
                 let messages = timeline.messages();
                 Some(store_timeline_replacement(&target, messages))
             } else {
-                Some(store_timeline_delta(&target, accepted_messages.clone()))
+                Some(store_timeline_delta(
+                    &target,
+                    accepted_messages.clone(),
+                    removed,
+                ))
             }
         } else {
             None
@@ -2773,11 +2839,16 @@ fn store_timeline_replacement(target: &TimelineTarget, messages: Vec<SlackMessag
     }
 }
 
-fn store_timeline_delta(target: &TimelineTarget, messages: Vec<SlackMessage>) -> StoreChange {
+fn store_timeline_delta(
+    target: &TimelineTarget,
+    messages: Vec<SlackMessage>,
+    removed: Vec<String>,
+) -> StoreChange {
     match target {
         TimelineTarget::Channel(channel_id) => StoreChange::HistoryDelta {
             channel_id: channel_id.clone(),
             messages,
+            removed,
         },
         TimelineTarget::Thread {
             channel_id,
@@ -4063,6 +4134,79 @@ mod tests {
             ),
         });
         assert!(coordinator.history("C1").is_empty());
+    }
+
+    fn history_after_page(page: MessagePage) -> (Vec<String>, Vec<String>) {
+        let mut coordinator = WorkspaceCoordinator::default();
+        let mut preview = message("35.0", "ephemeral");
+        preview.is_ephemeral = Some(true);
+        coordinator.apply(WorkspaceMutation::HistorySnapshot {
+            channel_id: "C1".to_string(),
+            snapshot: SnapshotEnvelope::new(
+                WorkspaceRevision::INITIAL,
+                MessagePage {
+                    messages: ["10.0", "20.0", "30.0", "40.0", "50.0"]
+                        .map(|ts| message(ts, "known"))
+                        .into_iter()
+                        .chain([preview])
+                        .collect(),
+                    complete: true,
+                    ..Default::default()
+                },
+            ),
+        });
+        let base = coordinator.revision();
+        // Arrives while the page is being fetched.
+        coordinator.apply(WorkspaceMutation::MessageChanged {
+            channel_id: "C1".to_string(),
+            message: message("60.0", "newer than the request"),
+            kind: MessageMutationKind::Posted,
+            origin: MutationOrigin::Realtime,
+        });
+        let reduction = coordinator.apply_from(
+            MutationOrigin::WebApi,
+            WorkspaceMutation::HistorySnapshot {
+                channel_id: "C1".to_string(),
+                snapshot: SnapshotEnvelope::new(base, page),
+            },
+        );
+        let stored_removals = reduction
+            .iter()
+            .filter_map(|reduction| reduction.store_batch())
+            .flat_map(|batch| batch.changes())
+            .find_map(|change| match change {
+                StoreChange::HistoryDelta { removed, .. } => Some(removed.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let mut left = coordinator
+            .history("C1")
+            .iter()
+            .map(|message| message.ts.clone())
+            .collect::<Vec<_>>();
+        left.sort();
+        (left, stored_removals)
+    }
+
+    #[test]
+    fn partial_history_page_removes_messages_deleted_inside_its_range() {
+        let page = |timestamps: &[&str], newest| MessagePage {
+            messages: timestamps.iter().map(|ts| message(ts, "known")).collect(),
+            next_cursor: Some("older".to_string()),
+            newest,
+            ..Default::default()
+        };
+        // The newest page also proves the latest message deleted.
+        let (left, removed) = history_after_page(page(&["40.0", "20.0"], true));
+        assert_eq!(left, ["10.0", "20.0", "35.0", "40.0", "60.0"]);
+        assert_eq!(removed, ["30.0", "50.0"]);
+        // An older page says nothing about messages outside it.
+        let (left, removed) = history_after_page(page(&["40.0", "20.0"], false));
+        assert_eq!(left, ["10.0", "20.0", "35.0", "40.0", "50.0", "60.0"]);
+        assert_eq!(removed, ["30.0"]);
+        let (left, removed) = history_after_page(page(&[], true));
+        assert_eq!(left.len(), 7);
+        assert!(removed.is_empty());
     }
 
     #[test]

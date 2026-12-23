@@ -2338,6 +2338,7 @@ fn prefetched_history_persists_the_coordinator_reconciliation_not_the_raw_page()
                 original_moved,
                 new_message.clone(),
             ],
+            true,
         )
         .await
         .unwrap();
@@ -7837,6 +7838,7 @@ fn expected_runtime_admission(command: &RuntimeCommand) -> RuntimeAdmissionPolic
         | RuntimeCommand::PostMessage { .. }
         | RuntimeCommand::ExecuteSlashCommand { .. }
         | RuntimeCommand::UpdateMessage { .. }
+        | RuntimeCommand::DeleteMessage { .. }
         | RuntimeCommand::SetReaction { .. }
         | RuntimeCommand::SetSaved { .. }
         | RuntimeCommand::SetConversationStarred { .. }
@@ -7913,6 +7915,7 @@ fn expected_legacy_scheduling(
         | RuntimeCommand::PostMessage { .. }
         | RuntimeCommand::ExecuteSlashCommand { .. }
         | RuntimeCommand::UpdateMessage { .. }
+        | RuntimeCommand::DeleteMessage { .. }
         | RuntimeCommand::SetReaction { .. }
         | RuntimeCommand::SetSaved { .. }
         | RuntimeCommand::SetConversationStarred { .. }
@@ -8065,6 +8068,14 @@ fn runtime_command_fixtures() -> Vec<RuntimeCommand> {
             text: "edit-text-canary".to_string(),
             blocks_json: Some("edit-blocks-canary".to_string()),
         },
+        RuntimeCommand::DeleteMessage {
+            channel_id: "C1".to_string(),
+            message: Box::new(SlackMessage {
+                ts: "1.0".to_string(),
+                text: Some("delete-text-canary".to_string()),
+                ..SlackMessage::default()
+            }),
+        },
         RuntimeCommand::SetReaction {
             channel_id: "C1".to_string(),
             ts: "1.0".to_string(),
@@ -8115,7 +8126,7 @@ fn runtime_command_fixtures() -> Vec<RuntimeCommand> {
 #[test]
 fn runtime_command_admission_metadata_is_exhaustive_and_behavior_neutral() {
     let commands = runtime_command_fixtures();
-    assert_eq!(commands.len(), 47);
+    assert_eq!(commands.len(), 48);
 
     for command in commands {
         let descriptor = command.descriptor();
@@ -12523,4 +12534,65 @@ fn drive_scheduler_retries_transient_slack_errors_and_cleans_pending_jobs_on_fai
             .contains_key(&job_id));
         server_thread.join().unwrap();
     });
+}
+
+#[test]
+fn deleting_a_message_removes_it_but_keeps_a_thread_with_replies() {
+    let workspace = WorkspaceReducerAdapter::default();
+    let plain = SlackMessage {
+        ts: "1.0".into(),
+        user: Some("U1".into()),
+        text: Some("plain".into()),
+        ..Default::default()
+    };
+    let root = SlackMessage {
+        ts: "2.0".into(),
+        thread_ts: Some("2.0".into()),
+        reply_count: Some(1),
+        text: Some("root".into()),
+        ..plain.clone()
+    };
+    for message in [&plain, &root] {
+        workspace.apply(
+            MutationOrigin::Realtime,
+            WorkspaceMutation::MessageChanged {
+                channel_id: "C1".into(),
+                message: message.clone(),
+                kind: MessageMutationKind::Posted,
+                origin: MutationOrigin::Realtime,
+            },
+        );
+    }
+    let changes = |message: &SlackMessage| {
+        workspace
+            .apply(
+                MutationOrigin::Local,
+                message_deletion_mutation("C1".into(), message),
+            )
+            .expect("deletion changes the workspace")
+            .patch()
+            .changes()
+            .iter()
+            .filter_map(|change| match change {
+                WorkspaceChange::TimelineChanged {
+                    target: crate::workspace_pipeline::TimelineTarget::Channel(_),
+                    changes,
+                } => Some(changes.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    assert!(matches!(
+        changes(&plain).as_slice(),
+        [crate::workspace_pipeline::MessageChange::Remove { message_ts }] if message_ts == "1.0"
+    ));
+    assert!(matches!(
+        changes(&root).as_slice(),
+        [crate::workspace_pipeline::MessageChange::Upsert(message)]
+            if message.ts == "2.0"
+                && message.subtype.as_deref() == Some("tombstone")
+                && message.reply_count == Some(1)
+                && message.body_text() == "This message was deleted."
+    ));
 }

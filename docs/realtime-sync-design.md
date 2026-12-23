@@ -16,6 +16,15 @@ OAuth workspaces use Socket Mode when an app-level token is stored or provided t
 
 The runtime starts one supervisor-owned realtime connection after workspace authentication. On sign-out, session replacement, or runtime shutdown, the supervisor stops transport admission and waits for accepted persistence work before the old session completes. Socket Mode calls `apps.connections.open` and acknowledges admitted envelopes with their `envelope_id`; browser sessions call `client.getWebSocketURL` and consume browser RTM events. Both transports reconnect with capped backoff after disconnects. If Slack reports `link_disabled`, Conduit keeps retrying so the running client reconnects once the link is enabled again.
 
+Browser RTM connections carry nothing while the workspace is quiet, so Conduit sends an RTM ping
+after 10 seconds without a frame. Either transport reconnects after 30 seconds without any frame.
+
+Slack does not replay browser RTM events sent while the connection was down. After a reconnect the
+window reloads the visible conversation and open thread; other conversations reload when selected.
+A partial history page is authoritative for the timestamps it spans, and the newest page also for
+everything after it: a known message missing there was deleted, and is removed from memory and the
+store. Ephemeral messages and changes newer than the request are kept.
+
 One session-owned actor queue carries messages, user/profile changes, and reactions. Message and
 reaction effects remain ordered behind it before UI fan-out; user changes also use it for cache
 persistence. The actor admits at most 256 pending events. Its asynchronous transport callback waits

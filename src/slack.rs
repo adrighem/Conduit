@@ -1815,6 +1815,20 @@ impl SlackApi {
         Ok(merge_updated_message(original, text, blocks_json, response))
     }
 
+    /// Deletes a message. One that is already gone counts as deleted.
+    pub async fn delete_message(&self, channel_id: &str, message_ts: &str) -> Result<()> {
+        let result: Result<BasicResponse> = self
+            .post_form(
+                "chat.delete",
+                &delete_message_params(channel_id, message_ts),
+            )
+            .await;
+        match result {
+            Err(SlackError::Api { code, .. }) if code == "message_not_found" => Ok(()),
+            result => result.map(|_| ()),
+        }
+    }
+
     pub async fn message_permalink(&self, channel_id: &str, message_ts: &str) -> Result<String> {
         let response: MessagePermalinkResponse = self
             .post_form(
@@ -2319,6 +2333,13 @@ fn execute_slash_command_params(
         params.push(("thread_ts", thread_ts.to_string()));
     }
     params
+}
+
+fn delete_message_params(channel_id: &str, message_ts: &str) -> [(&'static str, String); 2] {
+    [
+        ("channel", channel_id.to_string()),
+        ("ts", message_ts.to_string()),
+    ]
 }
 
 fn update_message_params(

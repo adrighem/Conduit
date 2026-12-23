@@ -2896,6 +2896,7 @@ mod graphical {
                 current_popover: &popover,
                 bar_motion: &motion,
                 can_mark_unread: true,
+                can_delete: true,
             };
 
             let mut context = test_context();
@@ -2993,6 +2994,7 @@ mod graphical {
                 current_popover: &popover,
                 bar_motion: &gtk::EventControllerMotion::new(),
                 can_mark_unread: true,
+                can_delete: true,
             };
             let mut context = test_context();
             context.recent_reactions = vec!["tada".to_string()];
@@ -3047,6 +3049,7 @@ mod graphical {
                     current_popover: &popover,
                     bar_motion: &gtk::EventControllerMotion::new(),
                     can_mark_unread,
+                    can_delete: true,
                 };
                 crate::timeline::quick_actions::rebuild_quick_bar(
                     &quick_bar,
@@ -3082,6 +3085,67 @@ mod graphical {
     }
 
     #[test]
+    fn quick_bar_offers_delete_on_own_messages_without_rebuilding() {
+        run_gtk_test(|| {
+            use crate::timeline::quick_actions::{
+                show_quick_bar_for, QuickBarCache, QuickBarState, QUICK_BAR_BUILDS,
+            };
+            let window = gtk::Window::new();
+            let quick_bar = Box::new(Orientation::Horizontal, 2);
+            window.set_child(Some(&quick_bar));
+            window.present();
+            let deleted: Rc<RefCell<Vec<String>>> = Rc::default();
+            let on_action: ActionSlot = Rc::new(RefCell::new(None));
+            {
+                let deleted = deleted.clone();
+                *on_action.borrow_mut() = Some(Rc::new(move |action| {
+                    if let TimelineAction::DeleteMessage(ts) = action {
+                        deleted.borrow_mut().push(ts);
+                    }
+                }));
+            }
+            let popover = Rc::new(RefCell::new(None));
+            let context = test_context();
+            let cache = QuickBarCache::default();
+            let before = QUICK_BAR_BUILDS.with(Cell::get);
+            for (ts, own) in [("1.000001", false), ("1.000002", true), ("1.000003", false)] {
+                show_quick_bar_for(
+                    &quick_bar,
+                    &cache,
+                    ts,
+                    &context,
+                    &QuickBarState {
+                        on_action: &on_action,
+                        hover_generation: &Rc::new(Cell::new(0)),
+                        hovered: &Rc::new(RefCell::new(None)),
+                        current_popover: &popover,
+                        bar_motion: &gtk::EventControllerMotion::new(),
+                        can_mark_unread: true,
+                        can_delete: own,
+                    },
+                );
+                let menu: gtk::Popover = popover.borrow().clone().expect("overflow menu");
+                menu.popup();
+                pump_until(500, || menu.is_visible());
+                let delete = menu
+                    .child()
+                    .and_then(|content| content.last_child())
+                    .and_downcast::<Button>()
+                    .expect("delete button");
+                assert_eq!(delete.get_visible(), own, "{ts}");
+                if own {
+                    delete.emit_clicked();
+                }
+                menu.popdown();
+                pump_until(500, || !menu.is_visible());
+            }
+            assert_eq!(*deleted.borrow(), ["1.000002"]);
+            assert_eq!(QUICK_BAR_BUILDS.with(Cell::get) - before, 1);
+            window.destroy();
+        });
+    }
+
+    #[test]
     fn quick_bar_popover_lifecycle_bumps_generation_and_pops_down_on_rebuild() {
         run_gtk_test(|| {
             use crate::timeline::quick_actions::{
@@ -3108,6 +3172,7 @@ mod graphical {
                 current_popover: &current_popover,
                 bar_motion: &bar_motion,
                 can_mark_unread: true,
+                can_delete: true,
             };
             let mut context = test_context();
             context.recent_reactions = vec!["tada".to_string()];

@@ -2426,3 +2426,38 @@ fn error_answers_without_the_payload_keep_their_slack_code() {
             .expect_err("a success without its payload is malformed");
     assert!(matches!(malformed, SlackError::Other(_)), "{malformed:?}");
 }
+
+#[test]
+fn delete_message_names_only_the_channel_and_timestamp() {
+    assert_eq!(
+        delete_message_params("C123", "1710000000.000100"),
+        [
+            ("channel", "C123".to_string()),
+            ("ts", "1710000000.000100".to_string())
+        ]
+    );
+}
+
+#[test]
+fn only_own_regular_messages_can_be_deleted() {
+    let own = SlackMessage {
+        ts: "1.0".to_string(),
+        user: Some("U1".to_string()),
+        ..Default::default()
+    };
+    assert!(own.deletable_by(Some("U1")));
+    assert!(!own.deletable_by(Some("U2")));
+    assert!(!own.deletable_by(None));
+    let with_subtype = |subtype: &str| SlackMessage {
+        subtype: Some(subtype.to_string()),
+        ..own.clone()
+    };
+    assert!(with_subtype("thread_broadcast").deletable_by(Some("U1")));
+    assert!(!with_subtype("channel_join").deletable_by(Some("U1")));
+    assert!(!with_subtype("tombstone").deletable_by(Some("U1")));
+    let ephemeral = SlackMessage {
+        is_ephemeral: Some(true),
+        ..own
+    };
+    assert!(!ephemeral.deletable_by(Some("U1")));
+}

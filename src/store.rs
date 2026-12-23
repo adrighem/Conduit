@@ -2701,10 +2701,11 @@ fn apply_store_change(
         StoreChange::HistoryDelta {
             channel_id,
             messages,
+            removed,
         } => {
             require_store_key("channel history", &channel_id)?;
             let messages = persistable_messages(messages);
-            let existing = normalize_cached_messages(
+            let mut existing = normalize_cached_messages(
                 load_sqlite_item::<Vec<SlackMessage>>(
                     transaction,
                     workspace_key,
@@ -2713,6 +2714,7 @@ fn apply_store_change(
                 )?
                 .unwrap_or_default(),
             );
+            existing.retain(|message| !removed.contains(&message.ts));
             let merged = merge_channel_history_pages(&existing, &messages);
             upsert_sqlite_item(
                 transaction,

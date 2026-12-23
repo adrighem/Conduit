@@ -1387,6 +1387,44 @@ impl SlackMessage {
         non_empty(self.user.as_deref())
     }
 
+    /// Whether `user_id` wrote this message and may delete it. Joins, topic
+    /// changes and other system messages name a user but are not theirs, and
+    /// ephemeral ones do not exist on the server.
+    pub(crate) fn deletable_by(&self, user_id: Option<&str>) -> bool {
+        user_id.is_some()
+            && self.author_user_id() == user_id
+            && self.is_ephemeral != Some(true)
+            && !self.ts.trim().is_empty()
+            && matches!(
+                self.subtype.as_deref(),
+                None | Some("me_message" | "file_share" | "thread_broadcast" | "reply_broadcast")
+            )
+    }
+
+    /// What replaces this message once deleted: a root with replies stays as
+    /// a placeholder that keeps its thread, anything else disappears.
+    pub(crate) fn deleted_placeholder(&self) -> Option<Self> {
+        if self.is_thread_reply() || self.reply_count.unwrap_or_default() == 0 {
+            return None;
+        }
+        let mut placeholder = Self {
+            kind: self.kind.clone(),
+            subtype: Some("tombstone".to_string()),
+            user: Some("USLACKBOT".to_string()),
+            text: Some("This message was deleted.".to_string()),
+            ts: self.ts.clone(),
+            thread_ts: self.thread_ts.clone(),
+            reply_count: self.reply_count,
+            reply_users: self.reply_users.clone(),
+            latest_reply: self.latest_reply.clone(),
+            subscribed: self.subscribed,
+            last_read: self.last_read.clone(),
+            ..Self::default()
+        };
+        placeholder.refresh_canonical_content();
+        Some(placeholder)
+    }
+
     /// The `user` carried by an app-authored message.
     ///
     /// Slash-command integrations such as `/giphy` post through a bot but

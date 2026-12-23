@@ -588,6 +588,20 @@ impl RuntimeCommand {
                 RuntimeTaskLane::Interactive,
                 RuntimeAdmissionPolicy::durable_action(),
             ),
+            Self::DeleteMessage {
+                channel_id,
+                message,
+            } => RuntimeCommandDescriptor::mutation(
+                OperationContext::new(
+                    RuntimeOperation::DeleteMessage,
+                    RuntimeTarget::ExactMessage {
+                        channel_id: channel_id.clone(),
+                        ts: message.ts.clone(),
+                    },
+                ),
+                RuntimeTaskLane::Interactive,
+                RuntimeAdmissionPolicy::durable_action(),
+            ),
             Self::SetReaction {
                 channel_id,
                 thread_ts,
@@ -2743,6 +2757,12 @@ impl InertTestRuntime {
     /// discovery), oldest first, without waiting.
     pub(crate) fn take_background_commands(&self) -> Vec<RuntimeCommand> {
         self.take_lane_commands(RuntimeTaskLane::Background)
+    }
+
+    /// Takes the commands waiting on the navigation lane (history and thread
+    /// loads), oldest first, without waiting.
+    pub(crate) fn take_navigation_commands(&self) -> Vec<RuntimeCommand> {
+        self.take_lane_commands(RuntimeTaskLane::Navigation)
     }
 
     fn take_lane_commands(&self, lane: RuntimeTaskLane) -> Vec<RuntimeCommand> {
@@ -5842,6 +5862,7 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                                 messages: page.messages.clone(),
                                 next_cursor: page.next_cursor.clone(),
                                 complete: !page.has_more && page.next_cursor.is_none(),
+                                newest: false,
                             },
                         ),
                     },
@@ -5885,6 +5906,7 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                                 messages: page.messages.clone(),
                                 next_cursor: page.next_cursor.clone(),
                                 complete: false,
+                                newest: false,
                             },
                         ),
                     },
@@ -5922,6 +5944,7 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                     messages: page.messages,
                     next_cursor: page.next_cursor,
                     complete: false,
+                    newest: false,
                 },
             );
             let mutation = if let Some(thread_ts) = location.thread_ts() {
@@ -6416,6 +6439,22 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                         channel_id,
                         message_ts,
                     },
+                )
+                .await?;
+        }
+        RuntimeCommand::DeleteMessage {
+            channel_id,
+            message,
+        } => {
+            let api = require_slack(context.slack)?;
+            api.delete_message(&channel_id, &message.ts).await?;
+            context
+                .workspace
+                .apply_persisted_and_publish(
+                    context.workspace_store.as_ref(),
+                    context.events,
+                    MutationOrigin::Local,
+                    message_deletion_mutation(channel_id, &message),
                 )
                 .await?;
         }
@@ -7245,6 +7284,30 @@ fn realtime_message_mutation(
             origin: MutationOrigin::Realtime,
             delivery,
         },
+    }
+}
+
+/// The change a deletion of `message` makes, as Slack's own event describes
+/// it: that event may follow, or never come without a realtime connection.
+fn message_deletion_mutation(channel_id: String, message: &SlackMessage) -> WorkspaceMutation {
+    let (message, kind) = match message.deleted_placeholder() {
+        Some(placeholder) => (placeholder, MessageMutationKind::Changed),
+        None => (
+            SlackMessage {
+                ts: message.ts.clone(),
+                thread_ts: message.thread_ts.clone(),
+                user: message.user.clone(),
+                subtype: Some("message_deleted".to_string()),
+                ..Default::default()
+            },
+            MessageMutationKind::Deleted,
+        ),
+    };
+    WorkspaceMutation::MessageChanged {
+        channel_id,
+        message,
+        kind,
+        origin: MutationOrigin::Local,
     }
 }
 
@@ -8368,6 +8431,7 @@ async fn prefetch_channel_history_best_effort(
                 channel_id,
                 base_revision,
                 page.messages.clone(),
+                !page.has_more,
             )
             .await
             {
@@ -8406,6 +8470,7 @@ async fn publish_prefetched_history_snapshot(
     channel_id: &str,
     base_revision: WorkspaceRevision,
     messages: Vec<SlackMessage>,
+    complete: bool,
 ) -> std::result::Result<Vec<WorkspaceReduction>, StoreError> {
     workspace
         .apply_persisted_and_publish(
@@ -8419,7 +8484,8 @@ async fn publish_prefetched_history_snapshot(
                     crate::workspace_pipeline::MessagePage {
                         messages,
                         next_cursor: None,
-                        complete: true,
+                        complete,
+                        newest: true,
                     },
                 ),
             },
@@ -8845,6 +8911,7 @@ async fn publish_history_snapshot_with_completion(
                         messages,
                         next_cursor: next_cursor.clone(),
                         complete,
+                        newest: !append_older,
                     },
                 ),
             },
@@ -8928,6 +8995,7 @@ async fn publish_cached_thread(
                                 messages,
                                 next_cursor: None,
                                 complete: true,
+                                newest: true,
                             },
                         ),
                     },
