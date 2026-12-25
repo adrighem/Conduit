@@ -118,9 +118,13 @@ impl ThreadRecord {
     /// Marks every reply seen so far as read; Slack learns it through
     /// `subscriptions.thread.mark`. `last_read` and `read_reply_count` are always
     /// set together; they're one "I've seen everything up to here" operation.
-    pub(crate) fn mark_read(&mut self) {
+    pub(crate) fn mark_read(&mut self) -> bool {
+        if self.last_read == self.latest_reply && self.read_reply_count == self.reply_count {
+            return false;
+        }
         self.last_read = self.latest_reply.clone();
         self.read_reply_count = self.reply_count;
+        true
     }
 
     /// Adopts Slack's read position when it is ahead of the local one, so
@@ -235,6 +239,10 @@ impl ThreadCatalog {
         ThreadKey::new(channel_id, root_ts).and_then(|key| self.records.get(&key))
     }
 
+    pub(crate) fn get_mut(&mut self, key: &ThreadKey) -> Option<&mut ThreadRecord> {
+        self.records.get_mut(key)
+    }
+
     /// Marks the thread read once `seen_ts` (the newest message the user
     /// saw) covers its latest reply. Returns whether the record actually
     /// changed, so callers skip redundant Slack marks and UI refreshes.
@@ -252,9 +260,7 @@ impl ThreadCatalog {
         {
             return false;
         }
-        let before = (record.last_read.clone(), record.read_reply_count);
-        record.mark_read();
-        before != (record.last_read.clone(), record.read_reply_count)
+        record.mark_read()
     }
 
     /// Marks read every locally unread thread `client.counts` reports as

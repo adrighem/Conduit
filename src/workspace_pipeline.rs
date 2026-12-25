@@ -2615,33 +2615,39 @@ impl WorkspaceCoordinator {
         root_ts: &str,
         last_read: Option<&str>,
     ) -> Option<WorkspaceReduction> {
-        let mut records = self.thread_catalog.to_records();
-        let record = match records
-            .iter_mut()
-            .find(|record| record.key.channel_id == channel_id && record.key.root_ts == root_ts)
-        {
-            Some(record) => record,
-            None => {
-                let key = ThreadKey::new(channel_id, root_ts)?;
-                let mut rec = ThreadRecord::placeholder(key);
-                if let Some(state) = self
-                    .threads
-                    .get(&(channel_id.to_string(), root_ts.to_string()))
-                {
-                    rec.reply_count = state.messages.len().saturating_sub(1) as u64;
-                    rec.latest_reply = state.messages.values().map(|v| v.value.ts.clone()).max();
-                }
-                records.push(rec);
-                records.last_mut()?
-            }
-        };
-        match last_read {
-            Some(last_read) => {
-                record.merge_server_last_read(last_read);
-            }
+        let key = ThreadKey::new(channel_id, root_ts)?;
+        let update_read_marker = |record: &mut ThreadRecord| match last_read {
+            Some(last_read) => record.merge_server_last_read(last_read),
             None => record.mark_read(),
-        }
-        self.apply_thread_catalog(records)
+        };
+        let record = if let Some(record) = self.thread_catalog.get_mut(&key) {
+            if !update_read_marker(record) {
+                return None;
+            }
+            record.clone()
+        } else {
+            let mut record = ThreadRecord::placeholder(key);
+            if let Some(state) = self
+                .threads
+                .get(&(record.key.channel_id.clone(), record.key.root_ts.clone()))
+            {
+                record.reply_count = state.messages.len().saturating_sub(1) as u64;
+                record.latest_reply = state
+                    .messages
+                    .values()
+                    .map(|entry| &entry.value.ts)
+                    .max()
+                    .cloned();
+            }
+            update_read_marker(&mut record);
+            self.thread_catalog.upsert_records([record.clone()]);
+            record
+        };
+        self.commit(
+            self.next_revision(),
+            vec![WorkspaceChange::ThreadCatalogChanged(vec![record.clone()])],
+            vec![StoreChange::ThreadRecordsUpserted(vec![record])],
+        )
     }
 
     fn timeline_mut(&mut self, target: &TimelineTarget) -> &mut TimelineState {
@@ -4001,36 +4007,94 @@ mod tests {
     }
 
     #[test]
-    fn thread_read_mutation_marks_thread_read_and_updates_catalog() {
+    fn perf_guard_thread_read_projects_and_persists_only_the_changed_record() {
+        use crate::models::count_slack_message_clones;
+
         let mut coordinator = WorkspaceCoordinator::default();
         let key = ThreadKey::new("C1", "100.0").unwrap();
         let mut record = ThreadRecord::placeholder(key);
+        record.root = Some(message("100.0", "read this thread").into());
         record.reply_count = 2;
         record.latest_reply = Some("120.0".to_string());
-        coordinator.apply(WorkspaceMutation::ThreadCatalogChanged(vec![record]));
+        let mut unrelated = ThreadRecord::placeholder(ThreadKey::new("C2", "200.0").unwrap());
+        unrelated.root = Some(message("200.0", "unrelated thread").into());
+        coordinator.apply(WorkspaceMutation::ThreadCatalogChanged(vec![
+            record,
+            unrelated.clone(),
+        ]));
 
         let rec = coordinator.thread_catalog.get("C1", "100.0").unwrap();
         assert!(rec.has_unread_replies());
         assert_eq!(rec.unread_reply_count(), 2);
 
-        let reduction = coordinator
-            .apply(WorkspaceMutation::ThreadRead {
+        let (clones, reduction) = count_slack_message_clones(|| {
+            coordinator.apply(WorkspaceMutation::ThreadRead {
                 channel_id: "C1".to_string(),
                 root_ts: "100.0".to_string(),
                 last_read: None,
             })
-            .expect("reduction expected");
-
-        assert!(reduction
-            .patch()
-            .changes()
-            .iter()
-            .any(|c| matches!(c, WorkspaceChange::ThreadCatalogChanged(_))));
+        });
+        assert_eq!(clones, 0, "UI and store share the root payload");
+        let reduction = reduction.expect("reduction expected");
 
         let rec = coordinator.thread_catalog.get("C1", "100.0").unwrap();
         assert!(!rec.has_unread_replies());
         assert_eq!(rec.unread_reply_count(), 0);
         assert_eq!(rec.last_read.as_deref(), Some("120.0"));
+        assert!(matches!(
+            reduction.patch().changes(),
+            [WorkspaceChange::ThreadCatalogChanged(records)]
+                if records.as_slice() == std::slice::from_ref(rec)
+        ));
+        assert!(matches!(
+            reduction.store_batch().unwrap().changes(),
+            [StoreChange::ThreadRecordsUpserted(records)]
+                if records.as_slice() == std::slice::from_ref(rec)
+        ));
+        assert_eq!(
+            coordinator.thread_catalog.get("C2", "200.0"),
+            Some(&unrelated)
+        );
+
+        let revision = coordinator.revision();
+        for last_read in [None, Some("110.0".to_string())] {
+            let (clones, reduction) = count_slack_message_clones(|| {
+                coordinator.apply(WorkspaceMutation::ThreadRead {
+                    channel_id: "C1".to_string(),
+                    root_ts: "100.0".to_string(),
+                    last_read,
+                })
+            });
+            assert!(reduction.is_none());
+            assert_eq!(clones, 0);
+            assert_eq!(coordinator.revision(), revision);
+        }
+    }
+
+    #[test]
+    fn thread_read_seeds_missing_catalog_record_from_loaded_replies() {
+        let mut coordinator = WorkspaceCoordinator::default();
+        let timeline = timeline_from_messages(
+            &[message("100.0", "root"), message("120.0", "reply")],
+            coordinator.revision(),
+        );
+        coordinator
+            .threads
+            .insert(("C1".to_string(), "100.0".to_string()), timeline);
+
+        coordinator
+            .apply(WorkspaceMutation::ThreadRead {
+                channel_id: "C1".to_string(),
+                root_ts: "100.0".to_string(),
+                last_read: None,
+            })
+            .expect("new catalog entry");
+
+        let record = coordinator.thread_catalog.get("C1", "100.0").unwrap();
+        assert_eq!(record.reply_count, 1);
+        assert_eq!(record.latest_reply.as_deref(), Some("120.0"));
+        assert_eq!(record.last_read.as_deref(), Some("120.0"));
+        assert_eq!(record.unread_reply_count(), 0);
     }
 
     #[test]
