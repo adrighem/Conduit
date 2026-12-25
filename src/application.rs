@@ -878,6 +878,14 @@ impl ConduitApplication {
             "Print Slack OAuth diagnostics to stderr",
             None,
         );
+        self.add_main_option(
+            "low-memory",
+            glib::Char::from(b'\0'),
+            glib::OptionFlags::NONE,
+            glib::OptionArg::None,
+            "Use lower-memory rendering and allocator settings on startup",
+            None,
+        );
     }
 
     fn present_window(&self, connect: bool, debug_auth: bool) -> ConduitWindow {

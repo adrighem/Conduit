@@ -395,6 +395,7 @@ dependencies = [
  "gtk4",
  "keyring",
  "libadwaita",
+ "libc",
  "open",
  "rand 0.9.4",
  "reqwest",

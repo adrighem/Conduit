@@ -40,6 +40,7 @@ mod drafts;
 mod emoji;
 mod emoji_picker_window;
 mod gnome_search_provider;
+mod heap;
 mod http_client;
 mod huddles;
 mod image_header;
@@ -91,6 +92,17 @@ use gtk::{gio, glib};
 use std::path::{Path, PathBuf};
 
 fn main() -> glib::ExitCode {
+    // Before GTK initializes or any thread starts: both read these once.
+    let low_memory = std::env::args_os()
+        .skip(1)
+        .take_while(|argument| argument != "--")
+        .any(|argument| argument == "--low-memory");
+    if low_memory && std::env::var_os("GSK_RENDERER").is_none() {
+        // The GPU renderers keep driver state and a second copy of every
+        // texture; Cairo draws slower but holds neither.
+        std::env::set_var("GSK_RENDERER", "cairo");
+    }
+    heap::configure(low_memory);
     http_client::ensure_tls_crypto_provider();
 
     if let Err(error) = debug::init() {

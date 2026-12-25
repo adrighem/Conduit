@@ -55,6 +55,9 @@ package = "libadwaita"
 version = "0.7"
 features = ["v1_7"]
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

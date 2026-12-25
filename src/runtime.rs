@@ -3830,7 +3830,12 @@ impl AppRuntime {
                 }
             };
 
-            runtime.block_on(run_runtime(receiver, events));
+            runtime.block_on(async move {
+                if !cfg!(test) {
+                    std::mem::drop(tokio::spawn(crate::heap::watch()));
+                }
+                run_runtime(receiver, events).await;
+            });
         });
 
         (Self { commands }, event_receiver)
@@ -4875,6 +4880,7 @@ async fn run_job_payload(
                     now_ms,
                 );
             }
+            crate::heap::trim().await;
         }
         SyncJobPayload::WorkspaceRefresh => {
             let cached_user_names = connection
@@ -4897,6 +4903,7 @@ async fn run_job_payload(
             .await?;
 
             sync_custom_emojis_best_effort(events, connection).await;
+            crate::heap::trim().await;
         }
         SyncJobPayload::MembershipSync { channel_id } => {
             if channel_id == "user_directory" {
@@ -4953,6 +4960,7 @@ async fn load_cached_bootstrap(events: &RuntimeEventSender, connection: &Runtime
     if let Some(gate) = connection.cached_bootstrap_load_gate.as_ref() {
         gate.wait_before_send();
     }
+    crate::heap::log_usage("before_cached_bootstrap");
     let bootstrap = match store.load_bootstrap().await {
         Ok(Some(bootstrap)) => bootstrap,
         Ok(None) => return,
@@ -4979,6 +4987,7 @@ async fn load_cached_bootstrap(events: &RuntimeEventSender, connection: &Runtime
         read_states,
         ..
     } = bootstrap;
+    crate::heap::log_usage("after_cached_bootstrap");
     crate::debug::log(
         "runtime",
         &format!(
@@ -5411,10 +5420,12 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                     crate::debug::log("runtime", &format!("UserGroupsFetchFailed error={error:#}"))
                 }
             }
+            crate::heap::trim().await;
             let channels = discover_channels(api, context.workspace_store).await?;
             context
                 .events
                 .send_event(RuntimeEventKind::ConversationChannelsDiscovered(channels));
+            crate::heap::trim().await;
         }
         RuntimeCommand::LoadChannelInfo { channel_id } => {
             let api = require_slack(context.slack)?;

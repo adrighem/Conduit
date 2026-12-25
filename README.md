@@ -381,9 +381,16 @@ Usage: conduit [OPTIONS] [slack://URI ...]
 -c, --connect       Disconnect the active runtime session and open the connection flow
 -d, --debug         Enable general diagnostics, including OAuth stages
     --debug-auth    Enable OAuth diagnostics only
+    --low-memory    Use lower-memory rendering and allocator settings on startup
 ```
 
 At most 16 positional Slack URIs are handled per invocation.
+
+Conduit already returns freed memory to the system and shows inline images at
+display size. For a smaller footprint still, quit Conduit and restart with
+`conduit --low-memory`: it draws with GTK's Cairo renderer (unless
+`GSK_RENDERER` is set) and uses stricter allocator settings on Linux systems
+with glibc, at some cost in scrolling and rendering speed.
 
 ## Troubleshooting and support
 
