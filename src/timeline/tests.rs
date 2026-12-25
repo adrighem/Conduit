@@ -2247,6 +2247,65 @@ mod graphical {
     }
 
     #[test]
+    fn perf_guard_inline_static_preview_limits_decoded_pixels_and_keeps_zoom_original() {
+        run_gtk_test(|| {
+            let decodes = ManualDecodes::install();
+            let temp_dir = TempTestDir::new("inline-preview-size");
+            let path = temp_dir.path().join("photo.png");
+            {
+                let pixbuf =
+                    gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, 2400, 1200)
+                        .expect("test pixbuf");
+                pixbuf.fill(0x825c48ff);
+                pixbuf.savev(&path, "png", &[]).expect("save test PNG");
+            }
+            decode::with_texture(&path, |texture| {
+                assert_eq!((texture.width(), texture.height()), (2400, 1200));
+            });
+            assert_eq!(decodes.finish_all().len(), 1);
+            assert!(decode::TextureSpec::Preview.cached(&path).is_none());
+
+            let picture =
+                load_animated_or_static_picture(&path, 480, 360, gtk::ContentFit::Contain)
+                    .downcast::<Picture>()
+                    .expect("inline picture");
+            let deferred = picture
+                .paintable()
+                .and_downcast::<decode::DeferredPaintable>()
+                .expect("oversized original must not be used by the preview");
+            assert_eq!(
+                (deferred.intrinsic_width(), deferred.intrinsic_height()),
+                (1200, 600)
+            );
+            let window = gtk::Window::new();
+            window.set_child(Some(&picture));
+            let before = crate::debug::IMAGE_DECODES.get();
+            window.present();
+            pump_until(500, || !decodes.0.running().is_empty());
+            assert_eq!(crate::debug::IMAGE_DECODES.get(), before);
+            assert_eq!(
+                decodes.finish_all(),
+                vec![decode::TextureKey {
+                    path: path.clone(),
+                    spec: decode::TextureSpec::Preview,
+                }]
+            );
+            let preview = deferred
+                .content()
+                .and_downcast::<gtk::gdk::Texture>()
+                .expect("preview rendered");
+            assert_eq!((preview.width(), preview.height()), (1200, 600));
+            let original = decode::TextureSpec::Full.cached(&path).expect("zoom cache");
+            assert_eq!((original.width(), original.height()), (2400, 1200));
+
+            window.destroy();
+            clear_timeline_view_caches();
+            assert!(decode::TextureSpec::Preview.cached(&path).is_none());
+            assert!(decode::TextureSpec::Full.cached(&path).is_none());
+        });
+    }
+
+    #[test]
     fn deferred_picture_decodes_only_while_mapped() {
         run_gtk_test(|| {
             let decodes = ManualDecodes::install();
@@ -2290,6 +2349,17 @@ mod graphical {
                 (120, 80)
             );
             window.destroy();
+
+            clear_timeline_view_caches();
+            decode::with_texture(&path, |_| {});
+            assert_eq!(decodes.finish_all().len(), 1);
+            let picture = decode::deferred_texture_picture(&path);
+            let texture = picture
+                .paintable()
+                .and_downcast::<gtk::gdk::Texture>()
+                .expect("native-size texture reused from the full cache");
+            assert_eq!((texture.width(), texture.height()), (120, 80));
+            assert!(decodes.0.running().is_empty());
         });
     }
 

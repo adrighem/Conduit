@@ -75,11 +75,12 @@ pub(crate) fn decode_reaction_bytes(
     path: &Path,
 ) -> Result<gtk::gdk::Texture, DecodeError> {
     use crate::image_header::ImageFormat;
-    let in_process = matches!(
-        crate::image_header::header(&mut std::io::Cursor::new(&bytes)),
-        Some((ImageFormat::Png | ImageFormat::Jpeg, width, height))
-            if width.max(height) <= IN_PROCESS_EMOJI_MAX_SIDE
-    );
+    let in_process =
+        matches!(
+            crate::image_header::header(&mut std::io::Cursor::new(&bytes)),
+            Some((ImageFormat::Png | ImageFormat::Jpeg, width, height))
+                if width.max(height) <= IN_PROCESS_EMOJI_MAX_SIDE
+        ) && !crate::image_header::needs_reorientation(&mut std::io::Cursor::new(&bytes));
     let bytes = glib::Bytes::from_owned(bytes);
     if in_process {
         return crate::debug::trace_image_decode(
@@ -94,10 +95,16 @@ pub(crate) fn decode_reaction_bytes(
         crate::debug::trace_image_decode("pixbuf", path, crate::debug::ImageLoader::Pixbuf, || {
             let stream = gtk::gio::MemoryInputStream::from_bytes(&bytes);
             gdk_pixbuf::Pixbuf::from_stream(&stream, gtk::gio::Cancellable::NONE)
-                .map(|pixbuf| scale_reaction_pixbuf(&pixbuf, REACTION_EMOJI_SIZE))
+                .map(|pixbuf| scale_reaction_pixbuf(&upright(pixbuf), REACTION_EMOJI_SIZE))
         })
         .map_err(|error| classify_glib_error(&error))?;
     Ok(memory_texture(&scaled))
+}
+
+/// `pixbuf` turned as its EXIF orientation asks. Neither GTK's loaders nor
+/// gdk-pixbuf apply it while decoding; the pixbuf only carries the tag.
+pub(crate) fn upright(pixbuf: gdk_pixbuf::Pixbuf) -> gdk_pixbuf::Pixbuf {
+    pixbuf.apply_embedded_orientation().unwrap_or(pixbuf)
 }
 
 /// `pixbuf`'s pixels as a `gdk::MemoryTexture`, which unlike the pixbuf may

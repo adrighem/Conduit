@@ -190,7 +190,7 @@ pub fn wrap_collapsible_media(media: Widget, ts: &str, slot: &str, title: Option
 }
 
 /// Loads `path` as an animated `Picture` when it's a multi-frame image (GIF/
-/// animated WebP), otherwise as a static texture. Either loads off the GTK
+/// animated WebP), otherwise as a display-sized static texture. Either loads off the GTK
 /// thread once the picture is mapped (see [`deferred_picture`]).
 /// Generalizes the animation driver already used for custom emoji reactions
 /// (see `load_custom_emoji_picture`) to arbitrary message/attachment images.
@@ -203,13 +203,13 @@ pub fn load_animated_or_static_picture(
     let longest_side = width.max(height);
     let pic = if let Some(player) = crate::animated_image::existing_player(path, longest_side) {
         DeferredPaintable::picture_for(&DeferredPaintable::fitted(&player, 0))
-    } else if let Some(texture) = TextureSpec::Full.cached(path) {
+    } else if let Some(texture) = TextureSpec::Preview.cached(path) {
         Picture::for_paintable(&texture)
     } else {
         // Loaded off the GTK thread once mapped, behind a placeholder of
         // the size the header declares: as an animation when the header
         // allows one, else as a still.
-        deferred_picture(path, TextureSpec::Full, 0, Some(longest_side))
+        deferred_picture(path, TextureSpec::Preview, 0, Some(longest_side))
     };
     pic.set_size_request(width, height);
     pic.set_can_shrink(true);

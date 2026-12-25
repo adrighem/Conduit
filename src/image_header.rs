@@ -33,9 +33,10 @@ pub(crate) fn declared_dimensions(path: &Path) -> Option<(u32, u32)> {
     declared_header(path).map(|(_, width, height)| (width, height))
 }
 
-/// Format and declared canvas size of the image at `path`. Reads a few
-/// header bytes, so unlike gdk-pixbuf's out-of-process glycin probe it is
-/// cheap enough to call on the GTK thread for every bound row.
+/// Format and displayed size of the image at `path`: the declared canvas,
+/// with the sides swapped when a JPEG's EXIF orientation turns it a quarter.
+/// Reads a few header bytes, so unlike gdk-pixbuf's out-of-process glycin
+/// probe it is cheap enough to call on the GTK thread for every bound row.
 pub(crate) fn declared_header(path: &Path) -> Option<(ImageFormat, u32, u32)> {
     let mut reader = BufReader::new(File::open(path).ok()?);
     header(&mut reader)
@@ -57,7 +58,13 @@ pub(crate) fn header(reader: &mut (impl Read + Seek)) -> Option<(ImageFormat, u3
         ),
         [0xff, 0xd8, ..] => {
             reader.seek(std::io::SeekFrom::Start(2)).ok()?;
-            (ImageFormat::Jpeg, jpeg(reader)?)
+            let frame = jpeg(reader)?;
+            let size = if frame.orientation.swaps_sides() {
+                (frame.height, frame.width)
+            } else {
+                (frame.width, frame.height)
+            };
+            (ImageFormat::Jpeg, size)
         }
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P'] => {
             (ImageFormat::Webp, webp(reader)?)
@@ -65,6 +72,36 @@ pub(crate) fn header(reader: &mut (impl Read + Seek)) -> Option<(ImageFormat, u3
         _ => return None,
     };
     Some((format, width, height))
+}
+
+/// Whether the image needs a rotation or flip its pixels do not carry: a
+/// JPEG whose EXIF orientation is not upright. GTK's own JPEG loader and
+/// gdk-pixbuf both decode such a file as stored, so a decoder that sees
+/// `true` here must apply the orientation itself.
+pub(crate) fn needs_reorientation(reader: &mut (impl Read + Seek)) -> bool {
+    let mut magic = [0u8; 2];
+    reader.read_exact(&mut magic).is_ok()
+        && magic == [0xff, 0xd8]
+        && jpeg(reader).is_some_and(|frame| frame.orientation != ExifOrientation::UPRIGHT)
+}
+
+/// The EXIF orientation tag (1 to 8); 1 is upright, 5 to 8 turn the image a
+/// quarter, so its displayed width is its stored height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExifOrientation(u8);
+
+impl ExifOrientation {
+    const UPRIGHT: Self = Self(1);
+
+    fn swaps_sides(self) -> bool {
+        (5..=8).contains(&self.0)
+    }
+}
+
+struct JpegFrame {
+    width: u32,
+    height: u32,
+    orientation: ExifOrientation,
 }
 
 /// IHDR always comes first: 4-byte length, "IHDR", then big-endian width
@@ -78,8 +115,10 @@ fn png(reader: &mut impl Read) -> Option<(u32, u32)> {
     Some((be32(&ihdr[4..8]), be32(&ihdr[8..12])))
 }
 
-/// Walks marker segments up to the first start-of-frame.
-fn jpeg(reader: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
+/// Walks marker segments up to the first start-of-frame, noting the EXIF
+/// orientation of an APP1 segment on the way.
+fn jpeg(reader: &mut (impl Read + Seek)) -> Option<JpegFrame> {
+    let mut orientation = ExifOrientation::UPRIGHT;
     loop {
         let mut byte = [0u8; 1];
         reader.read_exact(&mut byte).ok()?;
@@ -106,12 +145,84 @@ fn jpeg(reader: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
             reader.read_exact(&mut frame).ok()?;
             let height = u16::from_be_bytes([frame[1], frame[2]]);
             let width = u16::from_be_bytes([frame[3], frame[4]]);
-            return Some((u32::from(width), u32::from(height)));
+            return Some(JpegFrame {
+                width: u32::from(width),
+                height: u32::from(height),
+                orientation,
+            });
         }
-        reader
-            .seek_relative(i64::from(length.checked_sub(2)?))
-            .ok()?;
+        let payload = length.checked_sub(2)?;
+        if marker == 0xe1 {
+            let mut segment = vec![0u8; usize::from(payload)];
+            reader.read_exact(&mut segment).ok()?;
+            if let Some(found) = exif_orientation(&segment) {
+                orientation = found;
+            }
+            continue;
+        }
+        reader.seek_relative(i64::from(payload)).ok()?;
     }
+}
+
+/// The orientation tag of an APP1 segment's first image directory. `None`
+/// for a segment that is not EXIF, is malformed or carries no valid tag.
+fn exif_orientation(segment: &[u8]) -> Option<ExifOrientation> {
+    const ORIENTATION_TAG: u16 = 0x0112;
+    let tiff = segment.strip_prefix(b"Exif\0\0")?;
+    let little_endian = match tiff.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |offset: usize| {
+        let bytes = [*tiff.get(offset)?, *tiff.get(offset.checked_add(1)?)?];
+        Some(if little_endian {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
+    };
+    let directory = {
+        let bytes: [u8; 4] = tiff.get(4..8)?.try_into().ok()?;
+        usize::try_from(if little_endian {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
+        .ok()?
+    };
+    let entries = usize::from(u16_at(directory)?);
+    for index in 0..entries {
+        let entry = directory.checked_add(2 + index * 12)?;
+        if u16_at(entry)? == ORIENTATION_TAG {
+            let value = u8::try_from(u16_at(entry.checked_add(8)?)?).ok()?;
+            return (1..=8).contains(&value).then_some(ExifOrientation(value));
+        }
+    }
+    None
+}
+
+/// `jpeg` with an EXIF segment declaring `orientation` after its start marker.
+#[cfg(test)]
+pub(crate) fn jpeg_with_orientation(jpeg: &[u8], orientation: u8, little_endian: bool) -> Vec<u8> {
+    let mut tiff = Vec::new();
+    if little_endian {
+        tiff.extend_from_slice(b"II\x2a\x00\x08\x00\x00\x00\x01\x00");
+        tiff.extend_from_slice(b"\x12\x01\x03\x00\x01\x00\x00\x00");
+        tiff.extend_from_slice(&[orientation, 0, 0, 0]);
+    } else {
+        tiff.extend_from_slice(b"MM\x00\x2a\x00\x00\x00\x08\x00\x01");
+        tiff.extend_from_slice(b"\x01\x12\x00\x03\x00\x00\x00\x01");
+        tiff.extend_from_slice(&[0, orientation, 0, 0]);
+    }
+    tiff.extend_from_slice(&[0; 4]);
+    let mut out = jpeg[..2].to_vec();
+    out.extend_from_slice(&[0xff, 0xe1]);
+    out.extend_from_slice(&u16::try_from(tiff.len() + 8).unwrap().to_be_bytes());
+    out.extend_from_slice(b"Exif\0\0");
+    out.extend_from_slice(&tiff);
+    out.extend_from_slice(&jpeg[2..]);
+    out
 }
 
 /// The first chunk names the bitstream and carries the canvas size.
@@ -288,6 +399,33 @@ mod tests {
         assert!(ImageFormat::Webp.may_be_animated());
         assert!(!ImageFormat::Png.may_be_animated());
         assert!(!ImageFormat::Jpeg.may_be_animated());
+    }
+
+    #[test]
+    fn jpeg_exif_orientation_gives_the_displayed_size() {
+        let stored = encoded("jpeg", 6, 2);
+        let needs = |bytes: &[u8]| needs_reorientation(&mut std::io::Cursor::new(bytes));
+        assert_eq!(dims(&stored), Some((6, 2)));
+        assert!(!needs(&stored));
+        for little_endian in [true, false] {
+            let upright = jpeg_with_orientation(&stored, 1, little_endian);
+            assert_eq!(dims(&upright), Some((6, 2)));
+            assert!(!needs(&upright));
+            let flipped = jpeg_with_orientation(&stored, 3, little_endian);
+            assert_eq!(dims(&flipped), Some((6, 2)));
+            assert!(needs(&flipped));
+            let turned = jpeg_with_orientation(&stored, 6, little_endian);
+            assert_eq!(dims(&turned), Some((2, 6)));
+            assert!(needs(&turned));
+        }
+        // An out-of-range tag and a directory offset past the segment read
+        // as upright.
+        assert!(!needs(&jpeg_with_orientation(&stored, 9, true)));
+        let mut misdirected = jpeg_with_orientation(&stored, 6, true);
+        misdirected[16] = 0xf0;
+        assert_eq!(dims(&misdirected), Some((6, 2)));
+        assert!(!needs(&misdirected));
+        assert!(!needs(&encoded("png", 2, 2)));
     }
 
     fn encoded(format: &str, width: i32, height: i32) -> Vec<u8> {

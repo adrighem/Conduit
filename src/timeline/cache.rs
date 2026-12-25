@@ -10,7 +10,11 @@ use crate::message_markup::MessageRenderContext;
 pub(crate) const MAX_TEXTURE_CACHE_SIZE: usize = 256;
 /// Approximate memory (width x height x 4) each texture cache may hold. The
 /// entry cap alone lets 256 full-size photos reach gigabytes.
-pub(crate) const MAX_TEXTURE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// Full-size textures serve the media viewer, canvases and small assets;
+/// inline images use the display-sized previews below.
+pub(crate) const MAX_TEXTURE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Inline previews, each at most `decode::PREVIEW_MAX_SIDE` a side.
+const MAX_PREVIEW_TEXTURE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 pub(crate) type CacheEntry = gtk::gdk::Texture;
 
@@ -90,6 +94,9 @@ impl BoundedTextureCache {
 thread_local! {
     pub(crate) static TEXTURE_CACHE: RefCell<BoundedTextureCache> =
         RefCell::new(BoundedTextureCache::new());
+    static PREVIEW_TEXTURE_CACHE: RefCell<BoundedTextureCache> = RefCell::new(
+        BoundedTextureCache::with_limits(MAX_TEXTURE_CACHE_SIZE, MAX_PREVIEW_TEXTURE_CACHE_BYTES),
+    );
     // Reaction emoji pre-scaled to 64px (2x HiDPI density for 32x32 request). Kept apart from TEXTURE_CACHE, which
     // stores full-size textures for the same paths (inline emoji, media): a
     // shared cache hands whichever size loaded first to the other caller.
@@ -214,6 +221,7 @@ pub fn clear_timeline_view_caches() {
         }
     });
     TEXTURE_CACHE.with(|cache| cache.borrow_mut().clear());
+    PREVIEW_TEXTURE_CACHE.with(|cache| cache.borrow_mut().clear());
     decode::reset_texture_decodes();
     REACTION_TEXTURE_CACHE.with(|cache| cache.borrow_mut().clear());
     crate::animated_image::clear_caches();
@@ -919,7 +927,7 @@ mod texture_cache_tests {
 /// A worker reads each file once, checks the decode budget on those bytes
 /// and decodes the same bytes, so a cache prune or atomic rename between
 /// check and decode cannot hand the loader another file. Results come back
-/// to the GTK thread, which alone fills [`TEXTURE_CACHE`] and paints.
+/// to the GTK thread, which alone fills the texture caches and paints.
 pub(crate) mod decode {
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -933,7 +941,12 @@ pub(crate) mod decode {
     use gtk::subclass::prelude::*;
     use gtk::{gdk, gio, glib};
 
-    use super::{BoundedTextureCache, REACTION_TEXTURE_CACHE, TEXTURE_CACHE};
+    use super::{
+        BoundedTextureCache, PREVIEW_TEXTURE_CACHE, REACTION_TEXTURE_CACHE, TEXTURE_CACHE,
+    };
+
+    /// Two physical pixels per logical pixel for the widest inline preview.
+    const PREVIEW_MAX_SIDE: i32 = 1200;
 
     /// Decodes running at once: each may be a sandboxed glycin subprocess,
     /// and GIO's worker pool is shared with file I/O.
@@ -962,6 +975,8 @@ pub(crate) mod decode {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub(crate) enum TextureSpec {
         Full,
+        /// A static inline preview, capped at HiDPI display dimensions.
+        Preview,
         /// A reaction emoji: small PNG and JPEG at full size, anything else
         /// scaled to [`crate::timeline::reactions::REACTION_EMOJI_SIZE`] in
         /// the worker.
@@ -975,6 +990,7 @@ pub(crate) mod decode {
         fn cache(self) -> Option<&'static std::thread::LocalKey<RefCell<BoundedTextureCache>>> {
             match self {
                 Self::Full => Some(&TEXTURE_CACHE),
+                Self::Preview => Some(&PREVIEW_TEXTURE_CACHE),
                 Self::Reaction => Some(&REACTION_TEXTURE_CACHE),
                 Self::Animation => None,
             }
@@ -983,7 +999,18 @@ pub(crate) mod decode {
         /// The cached texture of `path` for this spec. Animations are not
         /// cached here; their players are (see [`crate::animated_image`]).
         pub(crate) fn cached(self, path: &Path) -> Option<gdk::Texture> {
-            self.cache()?.with(|cache| cache.borrow_mut().get(path))
+            let texture = self.cache()?.with(|cache| cache.borrow_mut().get(path));
+            if texture.is_some() || self != Self::Preview {
+                return texture;
+            }
+            TEXTURE_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                let full = cache.entries.get(path)?;
+                if full.width().max(full.height()) > PREVIEW_MAX_SIDE {
+                    return None;
+                }
+                cache.get(path)
+            })
         }
     }
 
@@ -1382,6 +1409,7 @@ pub(crate) mod decode {
     pub(crate) fn decode_key(key: &TextureKey) -> Result<gdk::Texture, DecodeError> {
         match key.spec {
             TextureSpec::Full => decode_texture_file(&key.path),
+            TextureSpec::Preview => decode_preview_texture(&key.path),
             TextureSpec::Reaction => {
                 let bytes = read_within_budget(&key.path)?;
                 crate::timeline::reactions::decode_reaction_bytes(bytes, &key.path)
@@ -1406,7 +1434,15 @@ pub(crate) mod decode {
     /// Reads `path` once, checks the decode budget on those bytes and
     /// decodes them. Runs on a worker thread.
     pub(crate) fn decode_texture_file(path: &Path) -> Result<gdk::Texture, DecodeError> {
-        let bytes = read_within_budget(path)?;
+        decode_texture_bytes(read_within_budget(path)?, path)
+    }
+
+    /// GTK's own loaders decode `bytes` at full size, unless the image needs
+    /// a rotation they would ignore (see `image_header::needs_reorientation`).
+    fn decode_texture_bytes(bytes: Vec<u8>, path: &Path) -> Result<gdk::Texture, DecodeError> {
+        if crate::image_header::needs_reorientation(&mut std::io::Cursor::new(&bytes)) {
+            return decode_pixbuf_texture(bytes, path, "oriented", None);
+        }
         crate::debug::trace_image_decode(
             "texture",
             path,
@@ -1414,6 +1450,69 @@ pub(crate) mod decode {
             || gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)),
         )
         .map_err(|error| classify_glib_error(&error))
+    }
+
+    fn preview_size(width: i32, height: i32) -> (i32, i32) {
+        if width.max(height) <= PREVIEW_MAX_SIDE {
+            return (width, height);
+        }
+        crate::timeline::reactions::fit_within(width, height, PREVIEW_MAX_SIDE)
+    }
+
+    fn decode_preview_texture(path: &Path) -> Result<gdk::Texture, DecodeError> {
+        let bytes = read_within_budget(path)?;
+        let header = crate::image_header::header(&mut std::io::Cursor::new(&bytes));
+        if header.is_some_and(|(_, width, height)| width.max(height) <= PREVIEW_MAX_SIDE as u32) {
+            return decode_texture_bytes(bytes, path);
+        }
+        // Only a format whose size the header vouches for is scaled while it
+        // loads; anything else loads as it is and is scaled afterwards.
+        decode_pixbuf_texture(bytes, path, "preview", Some(header.is_some()))
+    }
+
+    /// Decodes `bytes` through gdk-pixbuf, upright. `preview` caps the
+    /// result at [`PREVIEW_MAX_SIDE`]; `Some(true)` also lets the loader
+    /// scale while decoding.
+    fn decode_pixbuf_texture(
+        bytes: Vec<u8>,
+        path: &Path,
+        label: &str,
+        preview: Option<bool>,
+    ) -> Result<gdk::Texture, DecodeError> {
+        let bytes = glib::Bytes::from_owned(bytes);
+        let pixbuf = crate::debug::trace_image_decode(
+            label,
+            path,
+            crate::debug::ImageLoader::Pixbuf,
+            || {
+                let stream = gio::MemoryInputStream::from_bytes(&bytes);
+                if preview == Some(true) {
+                    gdk_pixbuf::Pixbuf::from_stream_at_scale(
+                        &stream,
+                        PREVIEW_MAX_SIDE,
+                        PREVIEW_MAX_SIDE,
+                        true,
+                        gio::Cancellable::NONE,
+                    )
+                } else {
+                    gdk_pixbuf::Pixbuf::from_stream(&stream, gio::Cancellable::NONE)
+                }
+            },
+        )
+        .map_err(|error| classify_glib_error(&error))?;
+        let pixbuf = crate::timeline::reactions::upright(pixbuf);
+        let size = match preview {
+            Some(_) => preview_size(pixbuf.width(), pixbuf.height()),
+            None => (pixbuf.width(), pixbuf.height()),
+        };
+        let pixbuf = if size == (pixbuf.width(), pixbuf.height()) {
+            pixbuf
+        } else {
+            pixbuf
+                .scale_simple(size.0, size.1, gdk_pixbuf::InterpType::Bilinear)
+                .ok_or_else(|| DecodeError::Permanent("could not scale image preview".into()))?
+        };
+        Ok(crate::timeline::reactions::memory_texture(&pixbuf))
     }
 
     fn read_capped(path: &Path, cap: usize) -> Result<Vec<u8>, DecodeError> {
@@ -1853,15 +1952,15 @@ pub(crate) mod decode {
         }
     }
 
-    /// A picture of the static image at `path`. A cached texture shows at
+    /// A preview of the static image at `path`. A cached texture shows at
     /// once; otherwise the picture holds a [`DeferredPaintable`] sized from
     /// the image header and requests the decode only while it is mapped.
     /// Unmapping makes the request stale, and mapping again requests it anew.
     pub(crate) fn deferred_texture_picture(path: &Path) -> gtk::Picture {
-        if let Some(texture) = TextureSpec::Full.cached(path) {
+        if let Some(texture) = TextureSpec::Preview.cached(path) {
             return gtk::Picture::for_paintable(&texture);
         }
-        deferred_picture(path, TextureSpec::Full, 0, None)
+        deferred_picture(path, TextureSpec::Preview, 0, None)
     }
 
     /// A picture of `path` decoded as `spec` asks, waiting in a
@@ -1890,6 +1989,7 @@ pub(crate) mod decode {
                     let (width, height) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
                     Some(match animate_at {
                         Some(size) => crate::animated_image::frame_size(width, height, size),
+                        None if spec == TextureSpec::Preview => preview_size(width, height),
                         None => (width, height),
                     })
                 },
@@ -2082,6 +2182,69 @@ pub(crate) mod decode {
     mod tests {
         use super::*;
         use std::collections::HashSet;
+
+        /// A JPEG stored `width` x `height`, red on its left half and blue
+        /// on its right, tagged with EXIF `orientation`.
+        fn two_tone_jpeg(width: i32, height: i32, orientation: u8) -> Vec<u8> {
+            let pixbuf =
+                gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, width, height)
+                    .expect("test pixbuf");
+            pixbuf.fill(0xff0000ff);
+            pixbuf
+                .new_subpixbuf(width / 2, 0, width - width / 2, height)
+                .fill(0x0000ffff);
+            let jpeg = pixbuf
+                .save_to_bufferv("jpeg", &[("quality", "95")])
+                .expect("encode JPEG");
+            crate::image_header::jpeg_with_orientation(&jpeg, orientation, true)
+        }
+
+        /// Whether the pixel at `(x, y)` is mostly red; otherwise mostly blue.
+        fn is_red(texture: &gdk::Texture, x: i32, y: i32) -> bool {
+            let stride = texture.width() as usize * 4;
+            let mut pixels = vec![0u8; stride * texture.height() as usize];
+            texture.download(&mut pixels, stride);
+            let pixel = &pixels[y as usize * stride + x as usize * 4..][..4];
+            // Cairo ARGB32 in memory on little-endian: blue, green, red, alpha.
+            pixel[2] > pixel[0]
+        }
+
+        #[test]
+        fn rotated_jpeg_decodes_upright_at_full_and_preview_size() {
+            let temp_dir = crate::timeline::tests::TempTestDir::new("exif-orientation");
+            for (name, stored, spec, shown) in [
+                ("small.jpg", (64, 32), TextureSpec::Full, (32, 64)),
+                ("small.jpg", (64, 32), TextureSpec::Preview, (32, 64)),
+                ("large.jpg", (2400, 1200), TextureSpec::Full, (1200, 2400)),
+                ("large.jpg", (2400, 1200), TextureSpec::Preview, (600, 1200)),
+            ] {
+                let path = temp_dir.path().join(name);
+                // Orientation 6: the stored left edge is the displayed top.
+                std::fs::write(&path, two_tone_jpeg(stored.0, stored.1, 6)).unwrap();
+                assert_eq!(
+                    crate::image_header::declared_dimensions(&path),
+                    Some((stored.1 as u32, stored.0 as u32)),
+                    "the placeholder takes the displayed size"
+                );
+                let texture = decode_key(&TextureKey { path, spec }).expect("decoded");
+                assert_eq!(
+                    (texture.width(), texture.height()),
+                    shown,
+                    "{name} {spec:?}"
+                );
+                let (middle, last) = (shown.0 / 2, shown.1 - 2);
+                assert!(is_red(&texture, middle, 1), "{name} {spec:?} top");
+                assert!(!is_red(&texture, middle, last), "{name} {spec:?} bottom");
+            }
+
+            // An upright file keeps GTK's own loader and its stored size.
+            let path = temp_dir.path().join("upright.jpg");
+            std::fs::write(&path, two_tone_jpeg(64, 32, 1)).unwrap();
+            let texture = decode_texture_file(&path).expect("decoded");
+            assert_eq!((texture.width(), texture.height()), (64, 32));
+            assert!(is_red(&texture, 1, 16));
+            assert!(!is_red(&texture, 62, 16));
+        }
 
         type TestScheduler = Scheduler<&'static str, u32>;
 
