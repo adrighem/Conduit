@@ -202,7 +202,7 @@ fn unread_is_derived_from_the_read_marker_and_never_stored() {
 
 fn thread_record(root_ts: &str, latest: &str, read: Option<&str>) -> ThreadRecord {
     let mut record = ThreadRecord::placeholder(ThreadKey::new("C1", root_ts).unwrap());
-    record.root = Some(message("UME", root_ts, "my thread"));
+    record.root = Some(message("UME", root_ts, "my thread").into());
     record.latest_reply = Some(latest.to_string());
     record.reply_count = 3;
     record.last_read = read.map(ToString::to_string);
@@ -214,7 +214,7 @@ fn thread_record(root_ts: &str, latest: &str, read: Option<&str>) -> ThreadRecor
 fn threads_are_derived_from_the_catalog_with_participants() {
     let mut catalog = ThreadCatalog::default();
     let mut unrelated = thread_record("7.0", "8.0", None);
-    unrelated.root = Some(message("U9", "7.0", "not mine"));
+    unrelated.root = Some(message("U9", "7.0", "not mine").into());
     unrelated.participant_user_ids = ["U9".to_string()].into();
     catalog.upsert_records([
         thread_record("1.0", "50.0", Some("10.0")),

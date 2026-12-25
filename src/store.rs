@@ -2422,9 +2422,29 @@ fn load_sqlite_kind_values<T: DeserializeOwned>(
     workspace_key: &str,
     kind: &str,
 ) -> Result<Vec<T>> {
-    Ok(load_sqlite_kind_map(connection, workspace_key, kind)?
-        .into_values()
-        .collect())
+    let mut statement = connection.prepare(
+        "SELECT item_key, payload_json FROM workspace_items
+         WHERE workspace_key = ?1 AND kind = ?2 ORDER BY item_key",
+    )?;
+    let mut rows = statement.query(params![workspace_key, kind])?;
+    let mut values = Vec::new();
+    while let Some(row) = rows.next()? {
+        let payload = row.get_ref(1)?.as_str().map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                1,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+        match serde_json::from_str(payload) {
+            Ok(value) => values.push(value),
+            Err(error) => {
+                let key: String = row.get(0)?;
+                return Err(StoreError::corrupt_item(kind, &key, error));
+            }
+        }
+    }
+    Ok(values)
 }
 
 fn load_sqlite_item<T: DeserializeOwned>(
@@ -3801,21 +3821,29 @@ fn attention_delivery_identity(channel_id: &str, message_ts: &str) -> Option<Str
 
 fn conversation_for_cache(conversation: &SlackConversation) -> SlackConversation {
     let mut cached = conversation.clone();
-    let remove_empty_properties = cached
+    let properties = cached
         .extra
-        .get_mut("properties")
-        .and_then(serde_json::Value::as_object_mut)
-        .is_some_and(|properties| {
-            properties.remove("huddles");
-            properties.is_empty()
-        });
-    if remove_empty_properties {
-        cached.extra.remove("properties");
+        .get("properties")
+        .and_then(serde_json::Value::as_object);
+    if let Some(properties) = properties {
+        if properties.is_empty() || (properties.len() == 1 && properties.contains_key("huddles")) {
+            cached.extra.remove("properties");
+        } else if properties.contains_key("huddles") {
+            if let Some(properties) = cached
+                .extra
+                .get_mut("properties")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                properties.remove("huddles");
+            }
+        }
     }
     // Read state is owned by `conversation_read_state`; drop payload copies
     // (including legacy cached fields) so they cannot go stale here.
     for key in LEGACY_CONVERSATION_READ_KEYS {
-        cached.extra.remove(key);
+        if cached.extra.contains_key(key) {
+            cached.extra.remove(key);
+        }
     }
     cached
 }

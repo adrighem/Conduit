@@ -911,7 +911,7 @@ pub enum RuntimeEventKind {
         channel_id: String,
         result: ChannelInfoResult,
     },
-    ConversationPeopleDiscovered(Vec<SlackUser>),
+    ConversationPeopleDiscovered(Arc<Vec<SlackUser>>),
     UserGroupsDiscovered(Vec<SlackUserGroup>),
     /// Mentions and reactions persisted by earlier sessions, read at startup.
     ActivityHydrated(Vec<ActivityItem>),
@@ -1418,7 +1418,7 @@ struct WorkspaceReducerAdapter {
 /// The last `users.list` result, kept so concurrent callers share one listing.
 #[derive(Debug)]
 struct UserDirectoryListing {
-    users: Vec<SlackUser>,
+    users: Arc<Vec<SlackUser>>,
     listed_at: std::time::Instant,
 }
 
@@ -5044,9 +5044,9 @@ async fn load_cached_bootstrap(events: &RuntimeEventSender, connection: &Runtime
             events,
             MutationOrigin::Cache,
             WorkspaceMutation::Hydrate(WorkspaceBootstrapData {
-                conversations: conversations.clone(),
+                conversations,
                 users,
-                threads: thread_catalog.clone(),
+                threads: thread_catalog,
                 read_states,
                 ..Default::default()
             }),
@@ -8661,7 +8661,7 @@ async fn list_user_directory(
     workspace_store: &Option<WorkspaceStore>,
     workspace: &WorkspaceReducerAdapter,
     reuse: Duration,
-) -> Result<Vec<SlackUser>> {
+) -> Result<Arc<Vec<SlackUser>>> {
     let mut listing = workspace.user_directory_listing.lock().await;
     if let Some(listing) = listing
         .as_ref()
@@ -8672,8 +8672,9 @@ async fn list_user_directory(
     if let Some(store) = workspace_store.as_ref() {
         match persisted_user_directory(store).await {
             Ok(Some(users)) => {
+                let users = Arc::new(users);
                 *listing = Some(UserDirectoryListing {
-                    users: users.clone(),
+                    users: Arc::clone(&users),
                     listed_at: std::time::Instant::now(),
                 });
                 return Ok(users);
@@ -8708,8 +8709,9 @@ async fn list_user_directory(
             )
             .await?;
     }
+    let users = Arc::new(users);
     *listing = Some(UserDirectoryListing {
-        users: users.clone(),
+        users: Arc::clone(&users),
         listed_at: std::time::Instant::now(),
     });
     Ok(users)

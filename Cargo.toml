@@ -36,7 +36,7 @@ rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "json", "form", "multipart", "stream", "system-proxy"] }
 rustls = { version = "0.23.45", default-features = false, features = ["aws-lc-rs"] }
 rusqlite = { version = "0.40.1", features = ["bundled"] }
-serde = { version = "1.0", features = ["derive"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 sha2 = "0.10"
 tiny_http = "0.12"

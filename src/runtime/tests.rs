@@ -9957,7 +9957,7 @@ fn runtime_event_context_uses_loaded_resource_target() {
     let fallback = OperationContext::new(RuntimeOperation::Startup, RuntimeTarget::Workspace);
     for event in [
         RuntimeEventKind::ConversationChannelsDiscovered(Vec::new()),
-        RuntimeEventKind::ConversationPeopleDiscovered(Vec::new()),
+        RuntimeEventKind::ConversationPeopleDiscovered(Arc::default()),
     ] {
         assert_eq!(
             event.operation_context(&fallback),
@@ -10483,11 +10483,21 @@ fn perf_guard_fully_warm_start_makes_no_discovery_calls() {
         // The next session finds all three fresh, flags included.
         let server = spawn_method_counting_slack_server();
         slack.api_base_url = format!("http://{}/api", server.address);
+        let fresh_workspace = WorkspaceReducerAdapter::default();
         let users = list_user_directory(
             &events,
             &slack,
             &store_option,
-            &WorkspaceReducerAdapter::default(),
+            &fresh_workspace,
+            USER_DIRECTORY_REUSE,
+        )
+        .await
+        .unwrap();
+        let reused_users = list_user_directory(
+            &events,
+            &slack,
+            &store_option,
+            &fresh_workspace,
             USER_DIRECTORY_REUSE,
         )
         .await
@@ -10498,6 +10508,7 @@ fn perf_guard_fully_warm_start_makes_no_discovery_calls() {
             .unwrap();
 
         assert!(server.finish().is_empty());
+        assert!(Arc::ptr_eq(&users, &reused_users));
         assert_eq!(users.len(), 2);
         assert!(users
             .iter()

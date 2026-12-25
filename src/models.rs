@@ -3,6 +3,8 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::huddles::model::{SlackHuddleRoom, SlackHuddleState};
@@ -71,7 +73,36 @@ pub struct SlackConversation {
     /// legacy cached `unread_mentions`) lands here harmlessly; the
     /// authoritative copy lives in `crate::unread_ledger`.
     #[serde(flatten)]
-    pub extra: HashMap<String, Value>,
+    pub extra: ConversationMetadata,
+}
+
+/// Slack's unmodeled conversation metadata, shared across workspace snapshots.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ConversationMetadata(Arc<HashMap<String, Value>>);
+
+impl Deref for ConversationMetadata {
+    type Target = HashMap<String, Value>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for ConversationMetadata {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl ConversationMetadata {
+    pub(crate) fn merge_from(&mut self, incoming: &Self) {
+        for (key, value) in incoming.iter() {
+            if self.get(key) != Some(value) {
+                self.insert(key.clone(), value.clone());
+            }
+        }
+    }
 }
 
 /// One canvas tab of a conversation, derived from Slack's `properties`.
@@ -1071,7 +1102,7 @@ pub struct SlackMessage {
     #[serde(default)]
     pub no_notifications: Option<bool>,
     #[serde(default, skip_serializing)]
-    pub room: Option<SlackHuddleRoom>,
+    pub room: Option<Box<SlackHuddleRoom>>,
     #[serde(default)]
     pub call: Option<Value>,
     #[serde(default)]
@@ -1215,7 +1246,7 @@ impl SlackMessage {
                     "More actions",
                     self.files.as_deref().unwrap_or_default(),
                 )
-                .nodes,
+                .into_nodes(),
             );
         }
         nodes.extend(
@@ -1223,7 +1254,7 @@ impl SlackMessage {
                 self.attachments.as_deref().unwrap_or_default(),
                 self.files.as_deref().unwrap_or_default(),
             )
-            .nodes,
+            .into_nodes(),
         );
         if !nodes.iter().any(|node| {
             matches!(
@@ -2189,6 +2220,30 @@ impl SlackUserProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perf_guard_conversation_metadata_shares_clones_until_changed() {
+        let original: SlackConversation = serde_json::from_value(serde_json::json!({
+            "id": "C1",
+            "topic": {"value": "Before"},
+            "unknown": [1, 2, 3]
+        }))
+        .unwrap();
+        let mut snapshot = original.clone();
+        snapshot.extra.merge_from(&original.extra);
+        assert!(Arc::ptr_eq(&original.extra.0, &snapshot.extra.0));
+
+        snapshot
+            .extra
+            .insert("topic".to_string(), serde_json::json!({"value": "After"}));
+        assert!(!Arc::ptr_eq(&original.extra.0, &snapshot.extra.0));
+        assert_eq!(original.extra["topic"]["value"], "Before");
+
+        let serialized = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(serialized["topic"]["value"], "After");
+        assert_eq!(serialized["unknown"], serde_json::json!([1, 2, 3]));
+        assert!(serialized.get("extra").is_none());
+    }
 
     #[test]
     fn slack_timestamp_just_before_steps_back_one_microsecond() {

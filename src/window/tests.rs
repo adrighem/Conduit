@@ -4241,11 +4241,7 @@ fn completion_index_keys_change_on_every_user_group_and_channel_mutation() {
         .borrow_mut()
         .insert("U1".to_string(), SlackUser::default());
     assert_changed(mention_key(), "a known user");
-    workspace
-        .user_directory
-        .discovered_users
-        .borrow_mut()
-        .push(SlackUser::default());
+    *workspace.user_directory.discovered_users.borrow_mut() = Arc::new(vec![SlackUser::default()]);
     assert_changed(mention_key(), "a discovered user");
     workspace.user_directory.apply_user_groups(Vec::new());
     assert_changed(mention_key(), "user groups");

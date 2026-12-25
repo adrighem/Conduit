@@ -361,7 +361,7 @@ fn add_virtual_direct_messages(state: &mut CachedSearchState) {
             is_private: Some(true),
             is_archived: Some(false),
             is_starred: Some(false),
-            extra: HashMap::new(),
+            extra: Default::default(),
         });
     }
 }

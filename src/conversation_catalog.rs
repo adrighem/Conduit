@@ -326,9 +326,7 @@ fn merge_metadata(current: &mut SlackConversation, incoming: &SlackConversation)
     merge_option(&mut current.is_archived, &incoming.is_archived);
     merge_option(&mut current.is_starred, &incoming.is_starred);
 
-    for (key, value) in &incoming.extra {
-        current.extra.insert(key.clone(), value.clone());
-    }
+    current.extra.merge_from(&incoming.extra);
 }
 
 fn merge_option<T: Clone>(current: &mut Option<T>, incoming: &Option<T>) {

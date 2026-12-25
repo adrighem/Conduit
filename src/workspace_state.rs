@@ -279,7 +279,7 @@ impl ChannelNameLookups {
 pub(crate) struct UserDirectoryState {
     pub(crate) discovery: DiscoveryGate,
     pub(crate) channel_lookups: RefCell<ChannelNameLookups>,
-    pub(crate) discovered_users: StampedCell<Vec<SlackUser>>,
+    pub(crate) discovered_users: StampedCell<Arc<Vec<SlackUser>>>,
     pub(crate) user_groups: StampedCell<Vec<SlackUserGroup>>,
     pub(crate) user_names: RefCell<Arc<HashMap<String, String>>>,
     pub(crate) user_full_names: RefCell<Arc<HashMap<String, String>>>,
@@ -296,7 +296,7 @@ impl UserDirectoryState {
     pub(crate) fn reset(&self) {
         self.discovery.reset();
         self.channel_lookups.borrow_mut().reset();
-        self.discovered_users.borrow_mut().clear();
+        *self.discovered_users.borrow_mut() = Arc::default();
         self.user_groups.borrow_mut().clear();
         self.reset_projections();
         *self.user_group_names.borrow_mut() = Arc::default();
@@ -4497,14 +4497,10 @@ mod tests {
     #[test]
     fn session_reset_clears_user_directory_state() {
         let session = WorkspaceSessionState::default();
-        session
-            .user_directory
-            .discovered_users
-            .borrow_mut()
-            .push(SlackUser {
-                id: Some("U1".into()),
-                ..Default::default()
-            });
+        *session.user_directory.discovered_users.borrow_mut() = Arc::new(vec![SlackUser {
+            id: Some("U1".into()),
+            ..Default::default()
+        }]);
         Arc::make_mut(&mut session.user_directory.user_names.borrow_mut())
             .insert("U1".into(), "Ada".into());
         Arc::make_mut(&mut session.user_directory.user_full_names.borrow_mut())
@@ -5765,7 +5761,7 @@ mod tests {
             _ => Some(false),
         };
         if rng.bool() {
-            record.root = Some(message(&key.root_ts, &format!("root-{}", rng.range(4))));
+            record.root = Some(message(&key.root_ts, &format!("root-{}", rng.range(4))).into());
         }
         record
     }

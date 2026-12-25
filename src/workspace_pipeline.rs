@@ -1619,7 +1619,7 @@ impl WorkspaceCoordinator {
         &mut self,
         channel_id: &str,
         current: &SlackMessage,
-        identity_messages: &[SlackMessage],
+        identity_messages: &[&SlackMessage],
         retained_targets: Vec<TimelineTarget>,
         revision: WorkspaceRevision,
     ) {
@@ -1865,7 +1865,7 @@ impl WorkspaceCoordinator {
                 [
                     previous_channel_message.as_ref(),
                     previous_thread_root_message.as_ref(),
-                    previous_catalog_root_message.as_ref(),
+                    previous_catalog_root_message.as_deref(),
                 ]
                 .into_iter()
                 .flatten(),
@@ -2080,15 +2080,11 @@ impl WorkspaceCoordinator {
             kind,
             MessageMutationKind::Changed | MessageMutationKind::Deleted
         ) {
-            let mut authority_messages = vec![message.clone()];
-            authority_messages.extend(previous_channel_message);
-            authority_messages.extend(previous_thread_root_message);
-            authority_messages.extend(previous_catalog_root_message);
-            authority_messages.extend(
-                previous_replies
-                    .iter()
-                    .map(|(_, previous)| previous.clone()),
-            );
+            let mut authority_messages = vec![&message];
+            authority_messages.extend(previous_channel_message.as_ref());
+            authority_messages.extend(previous_thread_root_message.as_ref());
+            authority_messages.extend(previous_catalog_root_message.as_deref());
+            authority_messages.extend(previous_replies.iter().map(|(_, previous)| previous));
             self.record_message_projection_authority(
                 channel_id,
                 &message,
@@ -2346,7 +2342,7 @@ impl WorkspaceCoordinator {
             .and_then(|timeline| timeline.messages.get(root_ts))
             .map(|entry| &entry.value);
         let record = self.thread_catalog.get(channel_id, root_ts);
-        let persisted_root = record.and_then(|record| record.root.as_ref());
+        let persisted_root = record.and_then(|record| record.root.as_deref());
         if [root, persisted_root]
             .into_iter()
             .flatten()
@@ -2928,9 +2924,7 @@ fn merge_conversation_metadata(current: &mut SlackConversation, incoming: &Slack
     merge_option!(is_private);
     merge_option!(is_archived);
     merge_option!(is_starred);
-    for (key, value) in &incoming.extra {
-        current.extra.insert(key.clone(), value.clone());
-    }
+    current.extra.merge_from(&incoming.extra);
 }
 
 fn sanitize_conversation_refresh_metadata(conversation: &mut SlackConversation) {
@@ -3465,13 +3459,15 @@ mod tests {
         }));
         let base_revision = coordinator.revision();
 
-        let metadata = SlackConversation {
+        let mut metadata = SlackConversation {
             id: "C1".to_string(),
             name: Some("renamed".to_string()),
             is_starred: Some(false),
-            extra: HashMap::from([("topic".to_string(), serde_json::json!("standup"))]),
             ..Default::default()
         };
+        metadata
+            .extra
+            .insert("topic".to_string(), serde_json::json!("standup"));
         let reduction = coordinator
             .apply(WorkspaceMutation::ConversationRefreshBatch(vec![
                 SnapshotEnvelope::new(

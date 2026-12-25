@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::{Arc, LazyLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -395,28 +396,50 @@ pub struct MessageField {
     pub(crate) short: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MessageDocument {
-    pub(crate) nodes: Vec<MessageNode>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct MessageDocument(Arc<MessageDocumentContent>);
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct MessageDocumentContent {
+    nodes: Vec<MessageNode>,
     accessible_fallback: Option<String>,
+}
+
+impl Default for MessageDocument {
+    fn default() -> Self {
+        static EMPTY: LazyLock<Arc<MessageDocumentContent>> = LazyLock::new(Arc::default);
+        Self(Arc::clone(&EMPTY))
+    }
 }
 
 impl MessageDocument {
     pub fn new(mut nodes: Vec<MessageNode>, accessible_fallback: Option<String>) -> Self {
-        assign_control_keys(&mut nodes);
-        Self {
-            nodes,
-            accessible_fallback: accessible_fallback.filter(|text| !text.trim().is_empty()),
+        let accessible_fallback = accessible_fallback.filter(|text| !text.trim().is_empty());
+        if nodes.is_empty() && accessible_fallback.is_none() {
+            return Self::default();
         }
+        assign_control_keys(&mut nodes);
+        Self(Arc::new(MessageDocumentContent {
+            nodes,
+            accessible_fallback,
+        }))
     }
 
     pub fn nodes(&self) -> &[MessageNode] {
-        &self.nodes
+        &self.0.nodes
+    }
+
+    pub(crate) fn into_nodes(self) -> Vec<MessageNode> {
+        match Arc::try_unwrap(self.0) {
+            Ok(content) => content.nodes,
+            Err(content) => content.nodes.clone(),
+        }
     }
 
     pub fn image_urls(&self) -> impl Iterator<Item = &str> {
         let mut urls = Vec::new();
-        for node in &self.nodes {
+        for node in self.nodes() {
             collect_image_urls(node, &mut urls);
         }
         urls.into_iter()
@@ -425,7 +448,7 @@ impl MessageDocument {
     /// Files carried by top-level [`MessageNode::Quote`] nodes in this document.
     /// Block normalization never emits nested quotes inside a quote body.
     pub(crate) fn quote_files(&self) -> impl Iterator<Item = &SlackFile> {
-        self.nodes.iter().flat_map(|node| match node {
+        self.nodes().iter().flat_map(|node| match node {
             MessageNode::Quote(quote) => quote.files.as_slice(),
             _ => &[],
         })
@@ -433,18 +456,18 @@ impl MessageDocument {
 
     /// Source conversations of the top-level quotes in this document.
     pub(crate) fn quote_channel_ids(&self) -> impl Iterator<Item = &str> {
-        self.nodes.iter().filter_map(|node| match node {
+        self.nodes().iter().filter_map(|node| match node {
             MessageNode::Quote(quote) => quote.channel_id.as_deref(),
             _ => None,
         })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
+        self.nodes().is_empty()
     }
 
     pub fn has_visible_content(&self) -> bool {
-        !self.nodes.is_empty() || self.accessible_fallback.is_some()
+        !self.is_empty() || self.0.accessible_fallback.is_some()
     }
 
     pub fn visible_text(&self) -> String {
@@ -457,22 +480,22 @@ impl MessageDocument {
 
     fn project_text(&self, include_controls: bool) -> String {
         let mut parts = Vec::new();
-        for node in &self.nodes {
+        for node in self.nodes() {
             project_node_text(node, include_controls, &mut parts);
         }
         if parts.is_empty() {
-            parts.extend(self.accessible_fallback.iter().cloned());
+            parts.extend(self.0.accessible_fallback.iter().cloned());
         }
         parts.join("\n")
     }
 
     pub fn mentioned_user_ids(&self) -> impl Iterator<Item = &str> {
-        self.nodes.iter().flat_map(message_node_user_ids)
+        self.nodes().iter().flat_map(message_node_user_ids)
     }
 
     pub(crate) fn control_keys(&self) -> Vec<MessageControlKey> {
         let mut keys = Vec::new();
-        for node in &self.nodes {
+        for node in self.nodes() {
             visit_node_controls(node, &mut |control| {
                 if let Some(key) = control.key() {
                     keys.push(key);
@@ -483,7 +506,7 @@ impl MessageDocument {
     }
 
     pub(crate) fn control(&self, key: MessageControlKey) -> Option<&MessageControl> {
-        for node in &self.nodes {
+        for node in self.nodes() {
             let mut found = None;
             visit_node_controls(node, &mut |control| {
                 if found.is_none() && control.key() == Some(key) {
@@ -794,6 +817,22 @@ fn non_empty(value: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perf_guard_message_document_clones_share_the_render_payload() {
+        let document = MessageDocument::new(Vec::new(), Some("Cached message".into()));
+        let snapshot = document.clone();
+        assert!(Arc::ptr_eq(&document.0, &snapshot.0));
+
+        let cached = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(
+            cached,
+            serde_json::json!({"nodes": [], "accessible_fallback": "Cached message"})
+        );
+        let restored: MessageDocument = serde_json::from_value(cached).unwrap();
+        assert_eq!(restored, document);
+        assert_eq!(restored.accessible_text(), "Cached message");
+    }
 
     #[test]
     fn sensitive_values_are_redacted_from_debug_output() {

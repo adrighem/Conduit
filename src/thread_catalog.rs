@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::models::{slack_timestamp_is_after, SlackMessage};
+use crate::slack_message_wire::normalize_cached_message;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct ThreadKey {
@@ -35,7 +37,10 @@ pub(crate) struct ServerThreadCounts {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThreadRecord {
     pub(crate) key: ThreadKey,
-    pub(crate) root: Option<SlackMessage>,
+    /// Kept as a cached message: without the wire content its `document`
+    /// and `author` were built from.
+    #[serde(default, deserialize_with = "deserialize_cached_root")]
+    pub(crate) root: Option<Arc<SlackMessage>>,
     pub(crate) reply_count: u64,
     pub(crate) latest_reply: Option<String>,
     #[serde(default)]
@@ -55,6 +60,17 @@ pub struct ThreadRecord {
     pub(crate) participant_user_ids: HashSet<String>,
     #[serde(default)]
     seen_reply_ts: HashSet<String>,
+}
+
+/// Reads a stored root and drops its wire content at once. Records written
+/// before roots were stored without it still carry it, and dropping it only
+/// after the whole catalog has loaded would leave the freed blocks scattered
+/// between the records, where the allocator cannot return them.
+fn deserialize_cached_root<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Arc<SlackMessage>>, D::Error> {
+    Ok(Option::<SlackMessage>::deserialize(deserializer)?
+        .map(|root| Arc::new(normalize_cached_message(root))))
 }
 
 impl ThreadRecord {
@@ -154,7 +170,9 @@ pub(crate) struct ThreadCatalog {
 
 impl ThreadCatalog {
     pub(crate) fn from_records(records: Vec<ThreadRecord>) -> Self {
-        let mut catalog = Self::default();
+        let mut catalog = Self {
+            records: HashMap::with_capacity(records.len()),
+        };
         for record in records {
             if ThreadKey::new(&record.key.channel_id, &record.key.root_ts).is_some() {
                 catalog.records.insert(record.key.clone(), record);
@@ -271,7 +289,7 @@ impl ThreadCatalog {
         order: Option<&[(String, String)]>,
     ) -> Vec<(String, SlackMessage)> {
         let inbox_root = |record: &ThreadRecord| {
-            let mut root = record.root.clone()?;
+            let mut root = record.root.as_deref()?.clone();
             root.reply_count = Some(record.reply_count);
             Some((record.key.channel_id.clone(), root))
         };
@@ -506,7 +524,16 @@ fn merge_root_metadata(record: &mut ThreadRecord, root: &SlackMessage) {
             .filter(|user_id| !user_id.trim().is_empty())
             .cloned(),
     );
-    record.root = Some(root.clone());
+    // The record keeps the root as a cached message: `document` and `author`
+    // without the wire content they were built from. A root that only
+    // differs in that content is the one already held.
+    if !record
+        .root
+        .as_deref()
+        .is_some_and(|current| current.renders_same(root))
+    {
+        record.root = Some(Arc::new(normalize_cached_message(root.clone())));
+    }
     if let Some(server_last_read) = root.last_read.as_deref() {
         record.merge_server_last_read(server_last_read);
     }
@@ -531,6 +558,45 @@ mod tests {
             user: Some(user.into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn perf_guard_catalog_roots_drop_wire_content_and_keep_their_allocation() {
+        let mut fresh = root("1.0", 2);
+        fresh.text = Some("deploy done".into());
+        fresh.blocks = Some(serde_json::json!([{
+            "type": "rich_text",
+            "elements": [{
+                "type": "rich_text_section",
+                "elements": [{"type": "text", "text": "deploy done"}]
+            }]
+        }]));
+        fresh.refresh_canonical_content();
+        assert!(fresh.document.has_visible_content());
+
+        let mut catalog = ThreadCatalog::default();
+        assert!(catalog
+            .observe_thread("C1", "1.0", &[fresh.clone()], false)
+            .is_some());
+        let stored = catalog.get("C1", "1.0").unwrap().root.clone().unwrap();
+        assert!(stored.blocks.is_none(), "the document stands in for blocks");
+        assert_eq!(stored.document, fresh.document);
+
+        // The same root from Slack again, wire content included, is no change.
+        assert!(catalog
+            .observe_thread("C1", "1.0", &[fresh.clone()], false)
+            .is_none());
+        let kept = catalog.get("C1", "1.0").unwrap().root.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&stored, kept));
+
+        // A record cached before roots were stored this way loses it on load.
+        let mut cached = ThreadRecord::placeholder(ThreadKey::new("C1", "2.0").unwrap());
+        cached.root = Some(Arc::new(fresh));
+        let restored: ThreadRecord =
+            serde_json::from_str(&serde_json::to_string(&cached).unwrap()).unwrap();
+        assert!(cached.root.as_ref().unwrap().blocks.is_some());
+        assert!(restored.root.as_ref().unwrap().blocks.is_none());
+        assert!(restored.root.unwrap().renders_same(&cached.root.unwrap()));
     }
 
     #[test]

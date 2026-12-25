@@ -601,7 +601,7 @@ pub(crate) fn normalize_attachments(
                 &[files],
                 CallbackScope::Attachment(attachment_id),
             )
-            .nodes;
+            .into_nodes();
             if !embedded.is_empty() {
                 nodes.extend(embedded);
                 continue;
@@ -655,7 +655,7 @@ fn normalize_quote_attachment(
                 &[quote_files, files],
                 CallbackScope::None,
             )
-            .nodes
+            .into_nodes()
         })
         .unwrap_or_default();
     let body = if !block_nodes.is_empty() {
@@ -884,7 +884,7 @@ mod tests {
             &[],
         );
 
-        assert_eq!(document.nodes.len(), 4);
+        assert_eq!(document.nodes().len(), 4);
         let debug = format!("{document:?}");
         for sensitive in [
             "private-action",

@@ -839,7 +839,7 @@ mod imp {
                             .collect(),
                     );
                 }
-                *self.workspace.user_directory.discovered_users.borrow_mut() = test_users;
+                *self.workspace.user_directory.discovered_users.borrow_mut() = Arc::new(test_users);
                 if status_test && std::env::var_os("CONDUIT_TEST_STATUS_PRESET").is_some() {
                     let emoji = if std::env::var_os("CONDUIT_TEST_STATUS_CUSTOM_PRESET").is_some() {
                         ":late_status_parrot:"
