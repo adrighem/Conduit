@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.11.0](https://github.com/adrighem/Conduit/compare/v0.10.0...v0.11.0) (2026-12-25)
+
+
+### Features
+
+* **canvas:** add canvas renderer and conversation view stack ([8c89c98](https://github.com/adrighem/Conduit/commit/8c89c982a8c4530c21e9d16e74124d35e7664ca7))
+* **canvas:** add canvas tab model and Quip HTML converter ([976d72e](https://github.com/adrighem/Conduit/commit/976d72ead268fef3f2bd8cbefe0643b3086633d4))
+* **canvas:** load canvases through the runtime ([21ec408](https://github.com/adrighem/Conduit/commit/21ec40836a168ccc6e117305fd14f0f84b57e0fc))
+* **canvas:** name tabs after canvas titles and keep canvases fresh ([3ccc16f](https://github.com/adrighem/Conduit/commit/3ccc16f1693544b6bbb2a0f75eed7149c2be28c0))
+* **canvas:** show canvases as conversation tabs ([9ee318b](https://github.com/adrighem/Conduit/commit/9ee318bfff389f7308c92b88185616c5f999dbcc))
+* **conductor:** add canvas pane track and implementation plan ([affd06f](https://github.com/adrighem/Conduit/commit/affd06f3c690ef8b33f0e901cd2c55f3594f372f))
+* **messages:** delete your own messages from the message menu ([099ca20](https://github.com/adrighem/Conduit/commit/099ca20a0ca1db95571be7d70331f0f82a0c9246))
+* **messages:** edit your own messages from the message menu ([3c256df](https://github.com/adrighem/Conduit/commit/3c256df387beca5482ef90863728b0366a33d0bd))
+* **viewer:** pop out the media viewer and open saved media ([6993157](https://github.com/adrighem/Conduit/commit/6993157a4989f52d0e90f958e5836ec391623934))
+
+
+### Bug Fixes
+
+* **canvas:** harden canvas loading and conversion ([b433c04](https://github.com/adrighem/Conduit/commit/b433c048a2e66d0d2aa81eab0cf91b017e918e3f))
+* **canvas:** polish canvas tab window behaviour ([f05b47c](https://github.com/adrighem/Conduit/commit/f05b47c6eb29ec1ec029841cc19d48737d8461be))
+* **images:** honor EXIF rotation and decode inline images at display size ([290648c](https://github.com/adrighem/Conduit/commit/290648c2e90cc72fe3c0f7542a6140407f6a92c5))
+* **slack:** keep Slack's error code when an answer lacks its payload ([6570b91](https://github.com/adrighem/Conduit/commit/6570b914ba3f1646c5bddc93a56b44ed00f9bd20))
+* **sync:** remove messages deleted while realtime was disconnected ([099ca20](https://github.com/adrighem/Conduit/commit/099ca20a0ca1db95571be7d70331f0f82a0c9246))
+* **timeline:** mark quotes from conversations you cannot open ([da1468e](https://github.com/adrighem/Conduit/commit/da1468ed1e6fbe5ab1c43634c369dfb1f8588269))
+* **viewer:** keep the aspect ratio when zooming and zoom past the pane size ([6993157](https://github.com/adrighem/Conduit/commit/6993157a4989f52d0e90f958e5836ec391623934))
+
+
+### Performance Improvements
+
+* **memory:** return freed heap to the system and add --low-memory ([4f512de](https://github.com/adrighem/Conduit/commit/4f512de696f8faa5bac3dfc8c9644b26e94ac2f2))
+* **memory:** share and slim cached workspace payloads ([46ea33b](https://github.com/adrighem/Conduit/commit/46ea33bac44a15a7fbf5e5306569855b382fc454))
+* **threads:** update one record on thread read ([5833c87](https://github.com/adrighem/Conduit/commit/5833c87b613f52834c922c5aa2909c3eacb08ebb))
+
 ## [0.10.0](https://github.com/adrighem/Conduit/compare/v0.9.0...v0.10.0) (2026-12-10)
 
 
