@@ -313,6 +313,29 @@ for the full policy.
 - Huddle media, portal sessions, SDP, ICE candidates, and TURN credentials are
   ephemeral and are not written to Conduit's cache or settings.
 
+### Ask AI about a thread
+
+Open a thread and click **Ask AI**. Enter the model identifier and the
+OpenAI-compatible base URL, such as `http://127.0.0.1:11434/v1`. A full
+Chat Completions URL also works. The server must already be running and
+serve that model. Use HTTPS for remote servers.
+
+Leave the question blank for a summary with decisions, open questions and
+action items, or enter a question. Conduit remembers the URL and model.
+The optional API key is used for one request. Never put credentials in the
+URL. No model is downloaded and there is no automatic cloud fallback.
+
+**What leaves Conduit** — When you confirm, the chosen server receives
+the question and up to the first 100 loaded, nonempty thread messages
+(16,000 bytes of text total). This can be a partial thread. Author IDs
+are replaced with participant labels, but message text may itself contain
+names, IDs, links and sensitive material. Use a server you trust. It may
+log or forward requests. No attachments or Slack credentials are added.
+
+Answers are displayed as selectable text. Verify them before acting.
+Conduit does not post the answers to Slack. Closing the result hides it
+and an already submitted request can still finish.
+
 General `--debug` output can contain private workspace metadata such as channel names,
 user IDs, timestamps, and unread counts. `--debug-auth` omits tokens, authorization
 codes, OAuth state, and PKCE values, but can include client, scope, workspace, and

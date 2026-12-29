@@ -5245,6 +5245,30 @@ pub(super) mod graphical {
     }
 
     #[test]
+    fn thread_ai_opens_with_an_explicit_action() {
+        run_gtk_test(|| {
+            crate::http_client::ensure_tls_crypto_provider();
+            ensure_test_window_resources();
+            let _ = adw::init();
+            sourceview5::init();
+            let window = glib::Object::new::<ConduitWindow>();
+            window.present();
+            window.imp().summarize_thread_button.emit_clicked();
+            let dialog = window
+                .visible_dialog()
+                .unwrap()
+                .downcast::<adw::AlertDialog>()
+                .unwrap();
+            assert_eq!(
+                dialog.heading().unwrap().as_str(),
+                gettext("Ask about this thread")
+            );
+            dialog.force_close();
+            window.close();
+        });
+    }
+
+    #[test]
     fn conversation_view_stack_opens_on_messages_with_the_tab_bar_hidden() {
         run_gtk_test(|| {
             crate::http_client::ensure_tls_crypto_provider();
