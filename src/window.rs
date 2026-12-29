@@ -737,6 +737,9 @@ mod imp {
             obj.configure_accessibility();
             obj.configure_auth_ui();
             obj.setup_settings();
+            if !cfg!(test) {
+                obj.setup_memory_reclaim();
+            }
             obj.setup_sidebar_list();
             obj.setup_callbacks();
             obj.setup_composer_cards();
@@ -16161,6 +16164,7 @@ fn load_application_settings() -> gio::Settings {
 mod canvas_tabs;
 mod media_popout;
 mod media_save;
+mod memory;
 
 #[cfg(test)]
 mod tests;

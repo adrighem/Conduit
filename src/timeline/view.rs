@@ -171,7 +171,11 @@ impl Default for TimelineRowPool {
     fn default() -> Self {
         Self {
             bound_rows: HashMap::new(),
-            messages: super::cache::BoundedLru::new(MAX_POOLED_MESSAGE_ROWS),
+            messages: super::cache::BoundedLru::new(if crate::heap::compact() {
+                32
+            } else {
+                MAX_POOLED_MESSAGE_ROWS
+            }),
             separators: super::cache::BoundedLru::new(MAX_POOLED_SEPARATOR_ROWS),
         }
     }
@@ -1507,6 +1511,14 @@ impl NativeTimelineView {
                     child.remove_css_class(FOCUS_TARGET_CLASS);
                 }
             }
+        });
+    }
+
+    /// Only detached widgets can be discarded without a rebind or scroll change.
+    pub(crate) fn release_detached_rows(&self) {
+        mutate_pool(&self.row_pool, |pool| PoolGarbage {
+            messages: pool.messages.clear(),
+            separators: pool.separators.clear(),
         });
     }
 

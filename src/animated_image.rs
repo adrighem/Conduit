@@ -221,7 +221,12 @@ impl AnimatedImage {
         let imp = self.imp();
         let bytes = texture_bytes(texture);
         let total = LOOP_CACHE_BYTES.with(Cell::get);
-        if total.saturating_add(bytes) > MAX_LOOP_CACHE_BYTES {
+        let limit = if crate::heap::compact() {
+            16 * 1024 * 1024
+        } else {
+            MAX_LOOP_CACHE_BYTES
+        };
+        if total.saturating_add(bytes) > limit {
             self.forget_loop();
             return;
         }
@@ -404,6 +409,21 @@ pub(crate) fn remember_static(path: &Path) {
         }
         files.insert(path.to_path_buf());
     });
+}
+
+pub(crate) fn release_unmapped_frames() {
+    let players = PLAYERS.with(|players| {
+        players
+            .borrow()
+            .values()
+            .filter_map(glib::WeakRef::upgrade)
+            .collect::<Vec<_>>()
+    });
+    for player in players {
+        if player.imp().mapped_viewers.get() == 0 {
+            player.forget_loop();
+        }
+    }
 }
 
 /// Forgets which files were found to be static, e.g. on workspace sign-out.

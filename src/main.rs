@@ -96,7 +96,8 @@ fn main() -> glib::ExitCode {
     let low_memory = std::env::args_os()
         .skip(1)
         .take_while(|argument| argument != "--")
-        .any(|argument| argument == "--low-memory");
+        .any(|argument| argument == "--low-memory")
+        || heap::auto_low_memory();
     if low_memory && std::env::var_os("GSK_RENDERER").is_none() {
         // The GPU renderers keep driver state and a second copy of every
         // texture; Cairo draws slower but holds neither.

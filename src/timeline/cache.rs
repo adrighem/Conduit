@@ -38,7 +38,14 @@ pub(crate) struct BoundedTextureCache {
 
 impl BoundedTextureCache {
     pub(crate) fn new() -> Self {
-        Self::with_limits(MAX_TEXTURE_CACHE_SIZE, MAX_TEXTURE_CACHE_BYTES)
+        Self::with_limits(
+            MAX_TEXTURE_CACHE_SIZE,
+            if crate::heap::compact() {
+                16 * 1024 * 1024
+            } else {
+                MAX_TEXTURE_CACHE_BYTES
+            },
+        )
     }
 
     fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
@@ -95,7 +102,7 @@ thread_local! {
     pub(crate) static TEXTURE_CACHE: RefCell<BoundedTextureCache> =
         RefCell::new(BoundedTextureCache::new());
     static PREVIEW_TEXTURE_CACHE: RefCell<BoundedTextureCache> = RefCell::new(
-        BoundedTextureCache::with_limits(MAX_TEXTURE_CACHE_SIZE, MAX_PREVIEW_TEXTURE_CACHE_BYTES),
+        BoundedTextureCache::with_limits(MAX_TEXTURE_CACHE_SIZE, if crate::heap::compact(){8 * 1024 * 1024}else{MAX_PREVIEW_TEXTURE_CACHE_BYTES}),
     );
     // Reaction emoji pre-scaled to 64px (2x HiDPI density for 32x32 request). Kept apart from TEXTURE_CACHE, which
     // stores full-size textures for the same paths (inline emoji, media): a
@@ -205,6 +212,16 @@ impl<K: Eq + std::hash::Hash + Clone, V> BoundedLru<K, V> {
     pub(super) fn clear(&mut self) -> Vec<V> {
         self.entries.drain().map(|(_, (value, _))| value).collect()
     }
+}
+
+/// Drop only reusable data. Keep collapsed state, pending decodes, image
+/// metadata and the live rows' own references to their textures.
+pub(crate) fn release_cached_media() {
+    TEXTURE_CACHE.with(|cache| cache.borrow_mut().clear());
+    PREVIEW_TEXTURE_CACHE.with(|cache| cache.borrow_mut().clear());
+    REACTION_TEXTURE_CACHE.with(|cache| cache.borrow_mut().clear());
+    super::text::clear_text_model_cache();
+    crate::animated_image::release_unmapped_frames();
 }
 
 /// Resets thread-local timeline texture, animation, metadata, media-collapse
