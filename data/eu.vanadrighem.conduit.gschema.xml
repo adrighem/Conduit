@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist gettext-domain="conduit">
 	<schema id="eu.vanadrighem.conduit" path="/eu/vanadrighem/conduit/">
+		<key name="copy-on-selection" type="b">
+			<default>false</default>
+			<summary>Copy selected read-only text to the clipboard</summary>
+		</key>
 		<key name="message-drafts" type="a{ss}">
 			<default>{}</default>
 			<summary>Saved message drafts</summary>
