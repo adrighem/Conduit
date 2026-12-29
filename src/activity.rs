@@ -263,7 +263,7 @@ impl ActivityEntry {
 
 /// Mentions and reactions are unread when they came after the conversation's
 /// read marker; a conversation without read state counts as read.
-fn is_unread(item: &ActivityItem, ledger: &UnreadLedger) -> bool {
+pub(crate) fn is_unread(item: &ActivityItem, ledger: &UnreadLedger) -> bool {
     ledger.get(&item.channel_id).is_some_and(|state| {
         state
             .last_read

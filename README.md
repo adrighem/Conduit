@@ -313,6 +313,25 @@ for the full policy.
 - Huddle media, portal sessions, SDP, ICE candidates, and TURN credentials are
   ephemeral and are not written to Conduit's cache or settings.
 
+### Catch up on unread priorities
+
+Click **Catch up** beside workspace search. Expand **Review text before
+sending** to see the excerpt. Choose a trusted Chat Completions server
+as described below. Ask a specific question or leave it blank for a
+briefing on possible emergencies, requests waiting on you, and updates.
+Numbered buttons below the answer open the original messages. Generating
+the briefing leaves unread markers alone. Opening a conversation follows
+Conduit's usual read behavior.
+
+The snapshot includes up to 40 loaded unread messages from channels,
+DMs and mentions, capped at 16,000 bytes including labels. Incident terms,
+direct mentions, DMs and notification preferences influence selection.
+Conduit skips your posts and reactions. Slack message text may contain
+identifiers and private information across multiple conversations.
+
+This is an on-demand snapshot. Unloaded history and thread replies can
+be missing, and the model may misjudge urgency. Keep normal alerts enabled.
+
 ### Ask AI about a thread
 
 Open a thread and click **Ask AI**. Enter the model identifier and the

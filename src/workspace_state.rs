@@ -1482,6 +1482,13 @@ impl WorkspaceViewState {
             .unwrap_or_default()
     }
 
+    /// Share the live tail even while search is showing a historical context.
+    pub(crate) fn shared_channel_tail(&self, channel_id: &str) -> Option<SharedMessages> {
+        self.channels
+            .get(channel_id)
+            .map(|history| history.messages.clone())
+    }
+
     pub(crate) fn channel_tail_messages(
         &self,
         channel_id: &str,

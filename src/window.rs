@@ -475,6 +475,8 @@ mod imp {
         #[template_child]
         pub message_search_entry: TemplateChild<gtk::SearchEntry>,
         #[template_child]
+        pub catch_up_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub message_search_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub search_type_dropdown: TemplateChild<gtk::DropDown>,
@@ -5098,6 +5100,7 @@ impl ConduitWindow {
     }
 
     fn setup_callbacks(&self) {
+        self.connect_widget(&self.imp().catch_up_button.get(), Self::catch_up);
         let imp = self.imp();
 
         clear_stale_upload_staging(&self.imp().drafts.borrow());
@@ -14341,7 +14344,7 @@ impl ConduitWindow {
         }
     }
 
-    fn open_message_context(&self, location: crate::models::SearchMessageLocation) {
+    pub(crate) fn open_message_context(&self, location: crate::models::SearchMessageLocation) {
         let channel_id = location.channel_id().to_string();
         // Replies are not part of the channel timeline: land it on the thread
         // root and focus the reply itself in the thread pane.
@@ -16168,6 +16171,7 @@ fn load_application_settings() -> gio::Settings {
 }
 
 mod canvas_tabs;
+mod catch_up;
 mod media_popout;
 mod media_save;
 

@@ -76,10 +76,7 @@ pub(crate) fn message_signal(
     is_direct_message: bool,
     current_user_id: Option<&str>,
 ) -> MessageSignal {
-    if is_self_authored(message, current_user_id)
-        || is_silent(message)
-        || !message.belongs_in_channel_timeline()
-    {
+    if !counts_toward_unread(message, current_user_id) {
         MessageSignal::Ignore
     } else if is_direct_message || contains_direct_mention(&message.visible_text(), current_user_id)
     {
@@ -96,6 +93,12 @@ pub(crate) fn own_post_reads_conversation(
     current_user_id: Option<&str>,
 ) -> bool {
     is_self_authored(message, current_user_id)
+        && !is_silent(message)
+        && message.belongs_in_channel_timeline()
+}
+
+pub(crate) fn counts_toward_unread(message: &SlackMessage, current_user_id: Option<&str>) -> bool {
+    !is_self_authored(message, current_user_id)
         && !is_silent(message)
         && message.belongs_in_channel_timeline()
 }
@@ -300,6 +303,13 @@ impl UnreadLedger {
                 .filter(|(channel_id, _)| non_empty(channel_id).is_some())
                 .collect(),
         }
+    }
+
+    pub(crate) fn unread_entries(&self) -> impl Iterator<Item = (&str, &ConversationReadState)> {
+        self.states
+            .iter()
+            .filter(|(_, state)| state.has_unreads())
+            .map(|(id, state)| (id.as_str(), state))
     }
 
     /// Entries sorted by channel id, for deterministic patches and storage.

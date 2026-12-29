@@ -33,5 +33,6 @@ src/timeline_message_widget.rs
 src/timeline/quick_actions.rs
 src/window.rs
 src/window/canvas_tabs.rs
+src/window/catch_up.rs
 src/window/media_save.rs
 src/window.ui
