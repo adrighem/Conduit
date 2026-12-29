@@ -304,14 +304,41 @@ for the full policy.
 - Clipboard images are temporarily encoded as PNG files in the cache's
   `upload-staging` directory. They are normally removed when the upload task ends;
   leftovers from a crash are cleared at the next startup.
-- Drafts and preferences are stored through GSettings. Cache and settings data have
-  no additional application-level encryption.
+- Drafts and preferences are stored through GSettings. Cache and settings data
+  are unencrypted by default. See the opt-in history protection below.
 - **Sign Out** attempts to remove the saved user-session credential and active
   workspace selection. It reports keyring deletion failures but still completes. It
   does not remove the separately saved Socket Mode app token, cached workspace data,
   or drafts.
 - Huddle media, portal sessions, SDP, ICE candidates, and TURN credentials are
   ephemeral and are not written to Conduit's cache or settings.
+
+### Optional encrypted history (experimental)
+
+This fork can store the workspace database and its write-ahead log using
+SQLCipher. To try it, quit Conduit completely, then create an empty file
+named `encrypt-history` in the application's configuration directory.
+
+| Installation | Configuration directory |
+| --- | --- |
+| Native | `$XDG_CONFIG_HOME/eu.vanadrighem.conduit/` (usually `~/.config/eu.vanadrighem.conduit/`) |
+| Flatpak | `~/.var/app/eu.vanadrighem.conduit/config/eu.vanadrighem.conduit/` |
+
+Restart this build online to populate a **new** cache in
+`state-encrypted-v1/`. The original `state/` remains in plaintext.
+Removing the marker and restarting resumes the original cache. Avoid
+switching between builds while offline. The two caches are independent.
+
+The first writer saves a random key in Secret Service. Keep the keyring
+available and backed up. Losing that entry makes the encrypted history
+unreadable. If the key is unavailable, restore keyring access and restart.
+Shell search only sees encrypted history after the app unlocks it.
+The process keeps its key until exit. Signing out leaves the cache and its
+key in place.
+
+This protects copies of the database. A running, unlocked desktop can
+still display messages. Downloads, previews, drafts, preferences, theme
+files, old caches and backups remain outside this protection.
 
 General `--debug` output can contain private workspace metadata such as channel names,
 user IDs, timestamps, and unread counts. `--debug-auth` omits tokens, authorization
@@ -427,7 +454,7 @@ The default build requires:
   version in `rust-toolchain.toml`, currently 1.97.1.
 - Meson 1.0 or newer, Ninja, CMake, a C compiler, pkg-config, and gettext.
 - Development packages for GTK4, libadwaita 1.7 or newer, GdkPixbuf, GLib/GIO,
-  and D-Bus.
+  OpenSSL and D-Bus.
 - Python 3 with PyGObject and GdkPixbuf introspection for the headless UI tests.
 - A running Secret Service-compatible keyring when connecting a workspace.
 

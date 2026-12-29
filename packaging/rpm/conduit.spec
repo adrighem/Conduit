@@ -20,6 +20,7 @@ BuildRequires:  pkgconfig(gdk-pixbuf-2.0)
 BuildRequires:  pkgconfig(gtk4)
 BuildRequires:  pkgconfig(gtksourceview-5)
 BuildRequires:  pkgconfig(libadwaita-1)
+BuildRequires:  pkgconfig(openssl)
 BuildRequires:  python3-gobject
 BuildRequires:  rust >= 1.89
 
