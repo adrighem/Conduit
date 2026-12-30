@@ -215,7 +215,21 @@
 
 - Reviewed contributor PRs (#64-#69) by @L0GYKAL.
 - Approved and merged PR 65 (`fix/oauth-user-scopes`): `channels:join` is a bot-only scope rejected by Slack API when requesting user OAuth tokens. Removing it fixes authentication while preserving channel operations via `conversations.join`.
-- Deferred SQLCipher encryption (PRs 64 & 67) pending review of local threat model, native dependency footprint, and desktop keyring integration.
-- Deferred local AI/Ollama features (PRs 66, 68, 69) as out of core scope for the native GTK Slack client until a plugin/extension architecture or clear roadmap need is established.
+- Deferred PRs 64 and 66-69 after a first pass. That pass described them wrongly (PRs 64 and 67 as SQLCipher, PRs 66, 68 and 69 as Ollama summarization); the correct mapping and per-PR findings are in the next entry.
 - Keep maintainer tracking updated and clean inbox notifications.
 
+## 2026-12-30 Contributor PR Review (second pass)
+
+- Corrected mapping: PR:64 SQLCipher history (ISSUE:58), PR:66 OpenAI-compatible thread Q&A (ISSUE:60), PR:67 urgent and personal request highlighting (ISSUE:61), PR:68 idle cache reclaim and automatic low-memory mode (ISSUE:62), PR:69 copy on selection (ISSUE:63).
+- All five are drafts, so none was merged. Full-diff review found nothing malicious and no workflow, build-script or OAuth scope changes.
+- Policy change: external PRs are merged after review instead of being reimplemented (see `standing-rules.md`). PR:65 was the first.
+- PR:68: closest to mergeable. The merge result passes 1668 tests and 152 graphical tests locally. The idle reclaim is sound. Open point: automatic low-memory mode at 8 GiB or less moves the Cairo renderer into the default path of every 8 GB machine, against the AGENTS.md rule that nothing in the default path depends on `--low-memory`. Also wanted: named constants for the compact limits, a debounce on repeated memory warnings, and the AGENTS.md Memory section.
+- PR:69: request changes. `src/window/selection.rs` passes surface-relative event coordinates to `window.pick`, so client-side decoration shadows and popovers offset the pick (from GTK4 semantics, not reproduced). The test bypasses the controller.
+- PR:66: request changes, and a scope question (`context.md` prefers stability over feature expansion). The thread is sent newest-first without timestamps, pagination (`next_cursor`) is ignored, plain `http://` is accepted for any host, and "Ask AI" has no off switch.
+- PR:67: blocked on PR:66. It is stacked on it and carries the same LLM client (`src/local_ai.rs`); the ranking weights let bot posts evict direct mentions, muted channels are not excluded, and its `perf_guard_benchmark_*` test is not count-based.
+- PR:64: request changes. CI fails because of the PR (`openssl/crypto.h` missing: `libssl-dev` is absent from `ci.yml`, and `libssl-dev` / `openssl-devel` from the deb and Fedora jobs in `release.yml`). `bundled-sqlcipher` replaces `bundled` for every user, not only for those who opt in. Key handling is sound (32 bytes from `OsRng`, fails closed, no migration of the plaintext store).
+- PR:68 decision: drop the `/proc/meminfo` auto-detect. Low-memory mode becomes a preference, off by default, that command line options can force on or off for one launch. Feedback posted on the PR for the author to implement.
+- PR:66 and PR:67 decision: an LLM client is in scope as an opt-in feature. Review feedback not posted yet.
+- PR:64 decision: SQLCipher ships in every build, opt-in at runtime. SQLite3 Multiple Ciphers was compared and rejected: no feature in `rusqlite`, a single maintainer, an advisory of its own in 2026, and no smaller lag behind upstream SQLite than SQLCipher. The lag that mattered was the `rusqlite` pin (0.40 builds SQLCipher 4.14.0 on SQLite 3.51.3), so `main` moved to `rusqlite` 0.44 first (PR:70: SQLite 3.55.0, minimum Rust 1.89) and the author was asked to rebase and fix CI, the corruption path that reports `HistoryLocked`, and repeated keyring prompts.
+- Keep `rusqlite` current: its bundled SQLite and SQLCipher versions are what Conduit ships.
+- Public actions, each approved by the maintainer: review comments on PR:68 and PR:64, PR:70 opened and squash-merged.
