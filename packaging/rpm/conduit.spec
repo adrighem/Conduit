@@ -9,7 +9,7 @@ URL:            https://github.com/adrighem/Conduit
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  appstream
-BuildRequires:  cargo >= 1.88
+BuildRequires:  cargo >= 1.89
 BuildRequires:  cmake
 BuildRequires:  desktop-file-utils
 BuildRequires:  gcc
@@ -21,7 +21,7 @@ BuildRequires:  pkgconfig(gtk4)
 BuildRequires:  pkgconfig(gtksourceview-5)
 BuildRequires:  pkgconfig(libadwaita-1)
 BuildRequires:  python3-gobject
-BuildRequires:  rust >= 1.88
+BuildRequires:  rust >= 1.89
 
 Requires:       ca-certificates
 Requires:       xdg-desktop-portal

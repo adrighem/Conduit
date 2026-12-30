@@ -2,7 +2,7 @@
 name = "conduit"
 version = "0.10.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "A focused, native Slack client for the GNOME desktop"
 license = "GPL-3.0-or-later"
 homepage = "https://github.com/adrighem/Conduit"
@@ -35,7 +35,7 @@ open = "5.3"
 rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "json", "form", "multipart", "stream", "system-proxy"] }
 rustls = { version = "0.23.45", default-features = false, features = ["aws-lc-rs"] }
-rusqlite = { version = "0.40.1", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 sha2 = "0.10"

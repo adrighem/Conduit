@@ -423,7 +423,7 @@ or unredacted diagnostics. Report sensitive problems through
 
 The default build requires:
 
-- Rust 1.88 or newer. The repository pins the reviewed Rust, rustfmt, and Clippy
+- Rust 1.89 or newer. The repository pins the reviewed Rust, rustfmt, and Clippy
   version in `rust-toolchain.toml`, currently 1.97.1.
 - Meson 1.0 or newer, Ninja, CMake, a C compiler, pkg-config, and gettext.
 - Development packages for GTK4, libadwaita 1.7 or newer, GdkPixbuf, GLib/GIO,
