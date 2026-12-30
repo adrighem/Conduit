@@ -105,6 +105,7 @@ The quickest reproducible setup is an app manifest:
         "mpim:read",
         "mpim:history",
         "mpim:write",
+        "team:read",
         "users:read",
         "users:read.email",
         "users.profile:read",
