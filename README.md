@@ -95,7 +95,6 @@ The quickest reproducible setup is an app manifest:
       "user": [
         "channels:read",
         "channels:history",
-        "channels:join",
         "channels:write",
         "groups:read",
         "groups:history",

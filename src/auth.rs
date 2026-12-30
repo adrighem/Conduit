@@ -30,7 +30,6 @@ pub const DEFAULT_REDIRECT_PORT: u16 = 8934;
 pub const DEFAULT_USER_SCOPES: &[&str] = &[
     "channels:read",
     "channels:history",
-    "channels:join",
     "channels:write",
     "groups:read",
     "groups:history",
@@ -778,8 +777,15 @@ mod tests {
 
     #[test]
     fn default_user_scopes_include_discovery_and_user_group_access() {
+        let config = OAuthConfig::new("123.456");
+        let url = build_authorize_url(&config, "challenge", "state").unwrap();
+        let url = Url::parse(&url).unwrap();
+        let query = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
+        assert_eq!(query["scope"], "channels:read,channels:history,channels:write,groups:read,groups:history,groups:write,im:read,im:history,im:write,mpim:read,mpim:history,mpim:write,users:read,users:read.email,users.profile:read,users.profile:write,usergroups:read,emoji:read,chat:write,search:read,stars:read,stars:write,reactions:read,reactions:write,files:read,files:write");
+        assert_eq!(query["redirect_uri"], "http://127.0.0.1:8934/callback");
         assert!(DEFAULT_USER_SCOPES.contains(&"usergroups:read"));
-        assert!(DEFAULT_USER_SCOPES.contains(&"channels:join"));
+        assert!(!DEFAULT_USER_SCOPES.contains(&"channels:join"));
+        assert!(DEFAULT_USER_SCOPES.contains(&"channels:write"));
         assert!(DEFAULT_USER_SCOPES.contains(&"users:read"));
         assert!(DEFAULT_USER_SCOPES.contains(&"users:read.email"));
         assert!(DEFAULT_USER_SCOPES.contains(&"users.profile:read"));
