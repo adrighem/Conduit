@@ -586,3 +586,16 @@
 - Not verified: `chat.update` broadcast of a file-only reply against live Slack, beyond the maintainer's own test.
 - Tooling gap: the maintainer skill has no `scripts/triage.ts` or `references/`, so this pass used `gh` and `gh-helper` directly and wrote no triage report.
 - GitHub status: 0 unread inbox notifications, 0 open issues, 0 open PRs, 0 Dependabot and code scanning alerts, main CI green.
+
+## 2026-12-30 Maintainer Pass
+
+- Scope: triage backlog, review contributor PRs (#64, #65, #66, #67, #68, #69 by @L0GYKAL), approve CI runs, merge approved PR 65.
+- Security review: audited all 6 PRs. Identified no malicious code, credential exfiltration, or backdoors.
+- Decisions:
+  - PR 65 (`fix/oauth-user-scopes`): approved and merged. Removes invalid bot-only `channels:join` scope from user OAuth token requests (`src/auth.rs`, `README.md`), resolving Slack error during authentication.
+  - PR 64 & 67 (`feat: SQLite database encryption via SQLCipher`): deferred. Adds build complexity and binary size; requires architectural alignment on threat model / key management.
+  - PR 66, 68, 69 (`feat: Local AI Summarization via Ollama`): deferred. Large out-of-scope feature additions; requires modular design and maintainer roadmap alignment.
+- CI: approved workflow runs on all PRs; PR 65 CI verified green.
+- Merged PR 65 via squash merge (`fix(auth): remove bot-only channels:join from user OAuth scopes (#65)`, Refs #59).
+- Cleaned GitHub notifications inbox via `gh-helper`.
+

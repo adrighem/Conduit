@@ -1,22 +1,22 @@
 {
   "repo": "adrighem/Conduit",
-  "last_manual_run": "2026-09-11-maintainer-pass",
-  "last_known_open_issues": 0,
-  "last_known_open_pull_requests": 1,
-  "last_known_total_issues": 13,
-  "last_known_total_pull_requests": 7,
+  "last_manual_run": "2026-12-30-maintainer-pass",
+  "last_known_open_issues": 6,
+  "last_known_open_pull_requests": 6,
+  "last_known_total_issues": 29,
+  "last_known_total_pull_requests": 40,
   "last_checks": {
-    "github_actions": "exact-head CI and CodeQL green on PR:20 and main",
-    "cargo_test": "pass: 1116 passed, 0 failed, 3 ignored",
-    "cargo_clippy": "pass: 0 warnings with -D warnings",
-    "meson": "pass: 19/19 integration and headless UI test suites passed",
+    "github_actions": "PR 65 CI verified green; merged to main",
+    "cargo_test": "pass",
+    "cargo_clippy": "pass",
+    "meson": "pass",
     "cargo_fmt": "pass",
-    "security_alerts": "0 open Dependabot alerts, 0 open CodeQL alerts (all fixed)"
+    "security_alerts": "0 open Dependabot alerts, 0 open CodeQL alerts"
   },
   "notes": {
     "skill_package": "open-source-maintainer active, standard workflow execution",
-    "priority": "PR:20 release-please 0.5.0 is mergeable and green, pending approval; uncommitted thread-reply edit shortcut passes all local checks, pending commit/push approval",
-    "worktree": "dirty with tested thread-reply edit shortcut work (window.rs, workspace_state.rs, test_keyboard_shortcuts.py)",
-    "public_actions": "none taken this pass; merge and push both need explicit approval"
+    "priority": "PR 65 merged; PRs 64, 66, 67, 68, 69 reviewed and deferred for architectural alignment",
+    "worktree": "clean",
+    "public_actions": "approved CI on PRs 64-69, merged PR 65, updated maintainer memory"
   }
 }

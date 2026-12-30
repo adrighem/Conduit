@@ -210,3 +210,12 @@
 - Resolved root cause: Conduit optimistic updates applied non-canonical alias names locally while Slack API server normalized aliases before emitting WebSocket `reaction_added` events, causing Conduit to store and render both as separate reactions.
 - Added `EmojiCatalog::canonical_name` to follow custom emoji alias chains and map standard Slack emoji aliases (`thumbsup` -> `+1`, `thumbsdown` -> `-1`, preserving skin tone suffixes).
 - Canonicalized reaction names at user action entry points (`conduit://reaction` handler, quick reaction bar), and ensured `SlackMessage::user_reacted` and `apply_reaction_to_message` recognize standard alias equivalence.
+
+## 2026-12-30 Contributor PR Triage & PR 65 Merge
+
+- Reviewed contributor PRs (#64-#69) by @L0GYKAL.
+- Approved and merged PR 65 (`fix/oauth-user-scopes`): `channels:join` is a bot-only scope rejected by Slack API when requesting user OAuth tokens. Removing it fixes authentication while preserving channel operations via `conversations.join`.
+- Deferred SQLCipher encryption (PRs 64 & 67) pending review of local threat model, native dependency footprint, and desktop keyring integration.
+- Deferred local AI/Ollama features (PRs 66, 68, 69) as out of core scope for the native GTK Slack client until a plugin/extension architecture or clear roadmap need is established.
+- Keep maintainer tracking updated and clean inbox notifications.
+
