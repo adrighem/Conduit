@@ -5369,6 +5369,11 @@ impl ConduitWindow {
             LastConversation::new(&workspace_id, &channel_id);
         let weak_window = self.downgrade();
         settings.connect_changed(None, move |_, key| {
+            if key == config::NEWEST_MESSAGES_FIRST {
+                if let Some(window) = weak_window.upgrade() {
+                    window.queue_sidebar_render();
+                }
+            }
             if attention_settings::is_attention_setting(key) {
                 if let Some(window) = weak_window.upgrade() {
                     window.sync_attention_preferences();
@@ -8862,6 +8867,14 @@ impl ConduitWindow {
     /// Coalesces a full sidebar rebuild into the next frame flush. The
     /// rebuild reads current workspace state when it runs, and nothing in the
     /// callers depends on the list store being up to date before then.
+    fn newest_messages_first(&self) -> bool {
+        self.imp()
+            .settings
+            .borrow()
+            .as_ref()
+            .is_some_and(|settings| settings.boolean(config::NEWEST_MESSAGES_FIRST))
+    }
+
     fn queue_sidebar_render(&self) {
         self.queue_ui_invalidations(UiInvalidations::SIDEBAR);
     }
@@ -11867,6 +11880,23 @@ impl ConduitWindow {
         self.imp()
             .workspace_timeline_projections
             .set(self.imp().workspace_timeline_projections.get() + 1);
+        // Messages in the open conversation can arrive already read, without
+        // a badge change. Coalesce these with any pending read-state updates.
+        if self.newest_messages_first()
+            && changes.iter().any(|change| {
+                matches!(change.target(), TimelineTarget::Channel(_))
+                    && (change.operations().is_empty()
+                        || change.operations().iter().any(|op| {
+                            matches!(
+                                op,
+                                TimelineProjectionOperation::Upsert { inserted: true, .. }
+                                    | TimelineProjectionOperation::Remove { .. }
+                            )
+                        }))
+            })
+        {
+            self.queue_sidebar_render();
+        }
         let mut refresh_derived_view = false;
         for change in changes {
             refresh_derived_view |= change.derived_view_changed();
@@ -12024,9 +12054,9 @@ impl ConduitWindow {
         if changed_channel_ids.is_empty() {
             return true;
         }
-        if self.imp().sidebar_unread_filter_switch.is_active() {
-            // Unread state changes add or remove rows, so membership is not
-            // stable enough for incremental row updates.
+        if self.imp().sidebar_unread_filter_switch.is_active() || self.newest_messages_first() {
+            // A changed timestamp can move the row just as an unread change
+            // can affect membership. Reconcile positions in the frame flush.
             return false;
         }
         let started = Instant::now();
@@ -12352,7 +12382,7 @@ impl ConduitWindow {
                 .huddle
                 .as_ref()
                 .map(|huddle| huddle.channel_id.clone());
-            let model = sidebar::build_sidebar_list(
+            let mut model = sidebar::build_sidebar_list(
                 conversations.iter(),
                 &user_names,
                 sidebar::SidebarBuildOptions {
@@ -12374,6 +12404,22 @@ impl ConduitWindow {
                     catalog_stamp: Some(conversations.content_stamp()),
                 },
             );
+            if self.newest_messages_first() {
+                let view = imp.workspace.view.borrow();
+                model.newest_first(|id| {
+                    let tail = view
+                        .channel_tail_messages(id)
+                        .first()
+                        .map(|m| m.ts.as_str());
+                    let catalog = conversations.get(id).and_then(|c| c.latest_message_ts());
+                    match (tail, catalog) {
+                        (Some(a), Some(b)) if crate::models::slack_timestamp_is_after(b, a) => {
+                            Some(b)
+                        }
+                        _ => tail.or(catalog),
+                    }
+                });
+            }
             (model, conversations.len())
         };
 

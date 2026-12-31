@@ -495,6 +495,28 @@ fn sidebar_projection_structural_operations(
 }
 
 impl SidebarListModel {
+    /// Keep search relevance and section membership intact. The stable sort
+    /// preserves the existing attention and title order for ties.
+    pub(crate) fn newest_first<'a>(&mut self, latest: impl Fn(&str) -> Option<&'a str>) {
+        let Self::Sections(sections) = self else {
+            return;
+        };
+        for section in sections {
+            for row in &mut section.rows {
+                if let Some(ts) = latest(&row.id) {
+                    if row
+                        .latest_ts
+                        .as_deref()
+                        .is_none_or(|old| crate::models::slack_timestamp_is_after(ts, old))
+                    {
+                        row.latest_ts = Some(ts.to_owned());
+                    }
+                }
+            }
+            section.rows.sort_by(compare_recency);
+        }
+    }
+
     #[cfg(test)]
     pub fn keyed_items(&self) -> Vec<KeyedSidebarItem> {
         self.keyed_items_with_collapsed_sections(&HashSet::new(), &[])
@@ -2112,6 +2134,44 @@ mod tests {
             titles(section(&sections, SidebarSectionKind::DirectMessages)),
             vec!["Group DM M1", "Zoe"]
         );
+    }
+
+    #[test]
+    fn newest_first_tracks_messages_without_mixing_sections_or_reordering_search() {
+        let mut model = SidebarListModel::Sections(build_sidebar_sections(
+            &[
+                channel("C1", "alpha"),
+                private_channel("G1", "zulu"),
+                channel("C2", "beta"),
+                dm("D1", "U1"),
+                mpim("M1", "team"),
+            ],
+            &HashMap::from([("U1".into(), "Ada".into())]),
+            None,
+        ));
+        model.newest_first(|id| match id {
+            "M1" => Some("101.0"),
+            "G1" => Some("100.01"),
+            _ => None,
+        });
+        let sections = list_sections(model.clone());
+        assert_eq!(
+            titles(section(&sections, SidebarSectionKind::Channels)),
+            vec!["#zulu", "#alpha", "#beta"]
+        );
+        let dms = section(&sections, SidebarSectionKind::DirectMessages);
+        assert_eq!(dms.rows[0].id, "M1");
+        model.newest_first(|id| match id {
+            "G1" => Some("90.0"),
+            "C2" => Some("100.02"),
+            _ => None,
+        });
+        assert_eq!(
+            titles(section(&list_sections(model), SidebarSectionKind::Channels)),
+            vec!["#beta", "#zulu", "#alpha"]
+        );
+        let mut search = SidebarListModel::Rows(dms.rows.clone());
+        search.newest_first(|_| panic!("search retains its ranking"));
     }
 
     #[test]

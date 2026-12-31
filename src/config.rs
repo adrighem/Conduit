@@ -1,3 +1,4 @@
+pub const NEWEST_MESSAGES_FIRST: &str = "newest-messages-first";
 use std::path::PathBuf;
 
 pub const APPLICATION_ID: &str = "eu.vanadrighem.conduit";
