@@ -47,6 +47,44 @@ pub(crate) fn document_replaces_text(document: &MessageDocument) -> bool {
         .any(|node| !matches!(node, MessageNode::Attachment(_) | MessageNode::Quote(_)))
 }
 
+pub(crate) fn table_widget(
+    rows: &[Vec<String>],
+    context: &MessageRenderContext,
+    on_action: Option<&crate::timeline_message_widget::ActionHandler>,
+) -> gtk::ScrolledWindow {
+    register_timeline_css();
+    let grid = Grid::new();
+    grid.add_css_class("timeline-table");
+    grid.set_halign(gtk::Align::Start);
+    for (row_index, row) in rows.iter().enumerate() {
+        for (column, cell) in row.iter().enumerate() {
+            let text = if row_index == 0 && !cell.trim().is_empty() {
+                format!("*{}*", cell.trim())
+            } else {
+                cell.clone()
+            };
+            let widget = cached_mrkdwn_widget(&text, MarkupStyle::Plain, context, on_action);
+            widget.add_css_class("timeline-table-cell");
+            // Wrapping cells make the grid's height depend on its width,
+            // and the row then keeps height measured at a narrower width.
+            // Cells stay on one line and the scroller absorbs overflow.
+            if let Some(label) = widget.downcast_ref::<Label>() {
+                label.set_wrap(false);
+            } else if let Some(view) = widget.downcast_ref::<gtk::TextView>() {
+                view.set_wrap_mode(gtk::WrapMode::None);
+            }
+            widget.set_valign(gtk::Align::Center);
+            grid.attach(&widget, column as i32, row_index as i32, 1, 1);
+        }
+    }
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
+    scroller.set_propagate_natural_height(true);
+    scroller.set_propagate_natural_width(true);
+    scroller.set_child(Some(&grid));
+    scroller
+}
+
 pub(crate) struct DocumentRenderer<'a> {
     context: &'a MessageRenderContext,
     sources: MediaSources<'a>,
@@ -110,12 +148,7 @@ impl<'a> DocumentRenderer<'a> {
             MessageNode::Context(elements) => target.append(&self.context_row(elements)),
             MessageNode::Divider => target.append(&Separator::new(Orientation::Horizontal)),
             MessageNode::Table(rows) => {
-                register_timeline_css();
-                let scroller = gtk::ScrolledWindow::new();
-                scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
-                scroller.set_propagate_natural_height(true);
-                scroller.set_child(Some(&self.table(rows)));
-                target.append(&scroller);
+                target.append(&table_widget(rows, self.context, self.on_action))
             }
             MessageNode::Image(image) => target.append(&self.image(image)),
             MessageNode::Control(control) => {
@@ -139,34 +172,6 @@ impl<'a> DocumentRenderer<'a> {
                 }
             }
         }
-    }
-
-    fn table(&self, rows: &[Vec<String>]) -> Grid {
-        let grid = Grid::new();
-        grid.add_css_class("timeline-table");
-        grid.set_halign(gtk::Align::Start);
-        for (row_index, row) in rows.iter().enumerate() {
-            for (column, cell) in row.iter().enumerate() {
-                let text = if row_index == 0 && !cell.trim().is_empty() {
-                    format!("*{}*", cell.trim())
-                } else {
-                    cell.clone()
-                };
-                let widget = self.mrkdwn_widget(&text);
-                widget.add_css_class("timeline-table-cell");
-                // Wrapping cells make the grid's height depend on its width,
-                // and the row then keeps height measured at a narrower width.
-                // Cells stay on one line and the scroller absorbs overflow.
-                if let Some(label) = widget.downcast_ref::<Label>() {
-                    label.set_wrap(false);
-                } else if let Some(view) = widget.downcast_ref::<gtk::TextView>() {
-                    view.set_wrap_mode(gtk::WrapMode::None);
-                }
-                widget.set_valign(gtk::Align::Center);
-                grid.attach(&widget, column as i32, row_index as i32, 1, 1);
-            }
-        }
-        grid
     }
 
     fn image(&self, image: &MessageImage) -> Widget {
@@ -252,9 +257,22 @@ impl<'a> DocumentRenderer<'a> {
                 let frame = Box::new(Orientation::Vertical, 0);
                 frame.add_css_class("code-block");
                 frame.add_css_class("monospace");
-                frame.append(&markup_label(&glib::markup_escape_text(
-                    &inlines_plain_text(inlines),
-                )));
+                let plain = inlines_plain_text(inlines);
+                let label = markup_label(&glib::markup_escape_text(&plain));
+                // Keep aligned text sent by the composer intact on narrow displays.
+                if plain.contains('|')
+                    && crate::chat_markdown::table(&plain.lines().collect::<Vec<_>>()).is_some()
+                {
+                    label.set_wrap(false);
+                    let scroller = gtk::ScrolledWindow::new();
+                    scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
+                    scroller.set_propagate_natural_height(true);
+                    scroller.set_propagate_natural_width(true);
+                    scroller.set_child(Some(&label));
+                    frame.append(&scroller);
+                } else {
+                    frame.append(&label);
+                }
                 target.append(&frame);
             }
             RichTextNode::Quote(inlines) => {

@@ -3748,6 +3748,26 @@ mod graphical {
     }
 
     #[test]
+    fn markdown_table_is_a_native_grid_except_in_code() {
+        run_gtk_test(|| {
+            let context = test_context();
+            for (text, expected) in [
+                ("Before\nName | Qty\n--- | ---\nA | 2\nAfter", true),
+                ("```\nName | Qty\n--- | ---\nA | 2\n```", false),
+            ] {
+                let target = Box::new(Orientation::Vertical, 0);
+                render_text_content(text, &target, &context, None);
+                let grid =
+                    find_descendant(target.upcast_ref(), &|w| w.has_css_class("timeline-table"));
+                assert_eq!(grid.is_some(), expected);
+                if let Some(grid) = grid {
+                    assert_eq!(grid.observe_children().n_items(), 4);
+                }
+            }
+        });
+    }
+
+    #[test]
     fn test_render_text_content_with_code_block() {
         run_gtk_test(|| {
             let target = Box::new(Orientation::Vertical, 0);

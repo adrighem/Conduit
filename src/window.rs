@@ -1245,6 +1245,7 @@ fn system_monospace_family() -> String {
 const COMPOSER_BULLETED_LIST_TAG: &str = "composer-bulleted-list";
 const COMPOSER_NUMBERED_LIST_TAG: &str = "composer-numbered-list";
 const COMPOSER_QUOTE_TAG: &str = "composer-quote";
+const COMPOSER_TABLE_TAG: &str = "composer-table";
 const COMPOSER_PREFORMATTED_TAG: &str = "composer-preformatted";
 const COMPOSER_MIN_CONTENT_HEIGHT: i32 = 34;
 /// Cap used until the hosting pane has been allocated.
@@ -5967,6 +5968,79 @@ impl ConduitWindow {
         self.refresh_composer_placeholders();
     }
 
+    fn setup_markdown_offer(&self, target: ComposerTarget, host: &gtk::Box) {
+        let offer = gtk::Button::with_label(&gettext("Format Markdown"));
+        offer.set_visible(false);
+        offer.set_halign(gtk::Align::Start);
+        offer.add_css_class("flat");
+        offer.add_css_class("accent");
+        offer.set_tooltip_text(Some(&gettext(
+            "Apply rich text formatting and align tables before sending",
+        )));
+        host.prepend(&offer);
+        let pending = Rc::new(RefCell::new(None::<glib::SourceId>));
+        let weak = self.downgrade();
+        let button = offer.downgrade();
+        self.composer_text_view(target)
+            .buffer()
+            .connect_changed(move |_| {
+                if let Some(id) = pending.borrow_mut().take() {
+                    id.remove();
+                }
+                let pending_copy = pending.clone();
+                let weak = weak.clone();
+                let button = button.clone();
+                let id = glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(220),
+                    move || {
+                        pending_copy.borrow_mut().take();
+                        if let (Some(window), Some(button)) = (weak.upgrade(), button.upgrade()) {
+                            let view = window.composer_text_view(target);
+                            let detected = view.is_editable()
+                                && crate::chat_markdown::format(&text_view_text(&view)).is_some();
+                            button.set_visible(detected && window.plain_markdown_source(target));
+                        }
+                    },
+                );
+                pending.replace(Some(id));
+            });
+        let weak = self.downgrade();
+        offer.connect_clicked(move |button| {
+            let Some(window) = weak.upgrade() else { return };
+            let view = window.composer_text_view(target);
+            if !view.is_editable() || !window.plain_markdown_source(target) {
+                return;
+            }
+            if let Some(mut formatted) = crate::chat_markdown::format(&text_view_text(&view)) {
+                formatted.attachments = window.composer_attachments(target).borrow().clone();
+                window.set_composer_rich_draft(target, &formatted);
+                button.set_visible(false);
+                view.grab_focus();
+            }
+        });
+    }
+
+    fn plain_markdown_source(&self, target: ComposerTarget) -> bool {
+        let buffer = self.composer_text_view(target).buffer();
+        let mut iter = buffer.start_iter();
+        // Keep existing styles, mention identities and entity offsets intact.
+        if !self.composer_mention_spans(target).is_empty()
+            || !self.composer_entity_spans(target).is_empty()
+        {
+            return false;
+        }
+        loop {
+            if Self::composer_block_at(&iter).is_some()
+                || Self::composer_style_at(&iter) != ComposerTextStyle::default()
+            {
+                return false;
+            }
+            if !iter.forward_to_tag_toggle(None::<&gtk::TextTag>) {
+                return true;
+            }
+        }
+    }
+
     fn setup_composer_card(&self, target: ComposerTarget) {
         let imp = self.imp();
         let (toggle, revealer, emoji, mention) = match target {
@@ -5983,6 +6057,9 @@ impl ConduitWindow {
                 imp.thread_mention_button.get(),
             ),
         };
+        if let Some(host) = revealer.parent().and_downcast::<gtk::Box>() {
+            self.setup_markdown_offer(target, &host);
+        }
         toggle
             .bind_property("active", &revealer, "reveal-child")
             .sync_create()
@@ -7060,6 +7137,7 @@ impl ConduitWindow {
                 COMPOSER_NUMBERED_LIST_TAG,
                 COMPOSER_QUOTE_TAG,
                 COMPOSER_PREFORMATTED_TAG,
+                COMPOSER_TABLE_TAG,
             ] {
                 buffer.remove_tag_by_name(block_tag, &start, &end);
             }
@@ -7447,6 +7525,10 @@ impl ConduitWindow {
                 .style(gtk::pango::Style::Italic)
                 .build(),
             gtk::TextTag::builder()
+                .name(COMPOSER_TABLE_TAG)
+                .family(system_monospace_family())
+                .build(),
+            gtk::TextTag::builder()
                 .name(COMPOSER_PREFORMATTED_TAG)
                 .family(system_monospace_family())
                 .left_margin(18)
@@ -7465,7 +7547,11 @@ impl ConduitWindow {
             let Some(table) = weak_table.upgrade() else {
                 return;
             };
-            for name in [COMPOSER_CODE_TAG, COMPOSER_PREFORMATTED_TAG] {
+            for name in [
+                COMPOSER_CODE_TAG,
+                COMPOSER_PREFORMATTED_TAG,
+                COMPOSER_TABLE_TAG,
+            ] {
                 if let Some(tag) = table.lookup(name) {
                     tag.set_family(Some(&system_monospace_family()));
                 }
@@ -7499,6 +7585,7 @@ impl ConduitWindow {
             (COMPOSER_NUMBERED_LIST_TAG, ComposerBlockKind::NumberedList),
             (COMPOSER_QUOTE_TAG, ComposerBlockKind::Quote),
             (COMPOSER_PREFORMATTED_TAG, ComposerBlockKind::Preformatted),
+            (COMPOSER_TABLE_TAG, ComposerBlockKind::Table),
         ]
         .into_iter()
         .find_map(|(name, kind)| tags.contains(name).then_some(kind))
@@ -7619,6 +7706,7 @@ impl ConduitWindow {
                 ComposerBlockKind::NumberedList => COMPOSER_NUMBERED_LIST_TAG,
                 ComposerBlockKind::Quote => COMPOSER_QUOTE_TAG,
                 ComposerBlockKind::Preformatted => COMPOSER_PREFORMATTED_TAG,
+                ComposerBlockKind::Table => COMPOSER_TABLE_TAG,
             };
             buffer.apply_tag_by_name(
                 tag,
@@ -9713,7 +9801,7 @@ impl ConduitWindow {
             SlashCommandValidation::Supported(cmd) => Some(cmd),
             SlashCommandValidation::NotACommand => None,
         };
-        let payload = draft.slack_payload();
+        let payload = draft.new_message_payload();
         if payload.is_none() && draft.attachments.is_empty() {
             return;
         }

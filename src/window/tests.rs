@@ -5282,6 +5282,49 @@ pub(super) mod graphical {
     }
 
     #[test]
+    fn markdown_offer_applies_only_on_click_in_both_composers() {
+        run_gtk_test(|| {
+            use crate::timeline::tests::pump_until;
+            crate::http_client::ensure_tls_crypto_provider();
+            ensure_test_window_resources();
+            let _ = adw::init();
+            sourceview5::init();
+            let window = glib::Object::new::<ConduitWindow>();
+            for target in [ComposerTarget::Message, ComposerTarget::Thread] {
+                let view = window.composer_text_view(target);
+                view.set_editable(true);
+                let host = match target {
+                    ComposerTarget::Thread => window.imp().thread_format_revealer.parent(),
+                    ComposerTarget::Message => window.imp().message_format_revealer.parent(),
+                }
+                .unwrap();
+                let button = host.first_child().and_downcast::<gtk::Button>().unwrap();
+                let table = "Item | Qty\n--- | ---\nA | 2";
+                view.buffer().set_text(table);
+                let payload = window
+                    .composer_rich_draft(target)
+                    .new_message_payload()
+                    .unwrap();
+                let blocks: serde_json::Value = serde_json::from_str(&payload.blocks_json).unwrap();
+                assert_eq!(blocks[0]["type"], "table");
+                assert_eq!(text_view_text(&view), table);
+                let source = "**Review**\nName | Qty\n--- | ---\nA | 2";
+                view.buffer().set_text(source);
+                pump_until(2000, || button.get_visible());
+                assert!(button.get_visible());
+                assert_eq!(text_view_text(&view), source);
+                button.emit_clicked();
+                let d = window.composer_rich_draft(target);
+                assert!(d.text.starts_with("Review\n| Name"));
+                assert!(d.styles.iter().any(|s| s.style.bold));
+                assert!(d.blocks.iter().any(|b| b.kind == ComposerBlockKind::Table));
+                assert!(!button.get_visible());
+            }
+            window.close();
+        });
+    }
+
+    #[test]
     fn perf_guard_window_burst_of_workspace_patches_applies_and_flushes_once() {
         run_gtk_test(|| {
             use crate::runtime::{OperationContext, RuntimeEventMeta};

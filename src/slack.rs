@@ -1755,7 +1755,7 @@ impl SlackApi {
         reply_broadcast: bool,
     ) -> Result<SlackMessage> {
         let client_msg_id = next_client_message_id();
-        let params = post_message_params(
+        let mut params = post_message_params(
             channel_id,
             text,
             blocks_json,
@@ -1765,7 +1765,13 @@ impl SlackApi {
             &client_msg_id,
         );
 
-        let response: PostMessageResponse = self.post_form("chat.postMessage", &params).await?;
+        let response: PostMessageResponse = self
+            .submit_message_blocks("chat.postMessage", &mut params)
+            .await?;
+        let blocks_json = params
+            .iter()
+            .find(|(k, _)| *k == "blocks")
+            .map(|(_, v)| v.as_str());
         let mut message = response.message;
         message.client_msg_id.get_or_insert(client_msg_id);
         if message.blocks.is_none() {
@@ -1810,8 +1816,14 @@ impl SlackApi {
         text: &str,
         blocks_json: Option<&str>,
     ) -> Result<SlackMessage> {
-        let params = update_message_params(channel_id, &original.ts, text, blocks_json);
-        let response: UpdateMessageResponse = self.post_form("chat.update", &params).await?;
+        let mut params = update_message_params(channel_id, &original.ts, text, blocks_json);
+        let response: UpdateMessageResponse = self
+            .submit_message_blocks("chat.update", &mut params)
+            .await?;
+        let blocks_json = params
+            .iter()
+            .find(|(k, _)| *k == "blocks")
+            .map(|(_, v)| v.as_str());
         Ok(merge_updated_message(original, text, blocks_json, response))
     }
 
@@ -2040,6 +2052,29 @@ impl SlackApi {
             }
         }
         ensure_trusted_slack_download_url(url)
+    }
+
+    // Retry only after explicit block rejection. A timeout may already
+    // have delivered the original, so never retry an ambiguous result.
+    async fn submit_message_blocks<T>(
+        &self,
+        method: &str,
+        params: &mut [(&str, String)],
+    ) -> Result<T>
+    where
+        T: for<'de> Deserialize<'de> + SlackResponse,
+    {
+        let result = self.post_form(method, params).await;
+        if matches!(&result,Err(SlackError::Api{code,..}) if matches!(code.as_str(),"invalid_blocks"|"invalid_blocks_format"|"only_one_table_allowed"|"unsupported_table"))
+        {
+            if let Some((_, raw)) = params.iter_mut().find(|(key, _)| *key == "blocks") {
+                if let Some(fallback) = crate::chat_markdown::table_fallback(raw) {
+                    *raw = fallback;
+                    return self.post_form(method, params).await;
+                }
+            }
+        }
+        result
     }
 
     async fn post_form<T>(&self, method: &str, params: &[(&str, String)]) -> Result<T>

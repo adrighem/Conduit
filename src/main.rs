@@ -30,6 +30,7 @@ mod author_menu;
 mod canvas;
 mod channel_details;
 mod channel_details_dialog;
+mod chat_markdown;
 mod client_counts;
 mod composer;
 mod config;
