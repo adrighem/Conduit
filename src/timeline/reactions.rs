@@ -12,15 +12,17 @@ use super::row::register_timeline_css;
 use crate::message_markup::MessageRenderContext;
 use crate::models::SlackMessage;
 
-/// Emoji in reaction pills and emoji-only ("jumbo") messages.
-pub const REACTION_EMOJI_SIZE: i32 = 32;
+/// Compact reaction pills below message text.
+pub const REACTION_EMOJI_SIZE: i32 = 16;
+/// Emoji-only messages also set the largest shared decode size.
+pub const JUMBO_EMOJI_SIZE: i32 = 32;
 /// Emoji in the hover quick bar, next to 16px action icons.
 pub const QUICK_BAR_EMOJI_SIZE: i32 = 20;
 
 /// Themed symbolic icon (gresource) for every "Add reaction..." button.
 pub const ADD_REACTION_ICON: &str = "reaction-add-symbolic";
-/// Glyph size matching the visual weight of a 32px emoji.
-pub const ADD_REACTION_ICON_SIZE: i32 = 24;
+/// Keep the add button aligned with the reaction glyphs.
+pub const ADD_REACTION_ICON_SIZE: i32 = REACTION_EMOJI_SIZE;
 /// Quick bar glyph size, matching its other action icons.
 pub const QUICK_BAR_ADD_REACTION_ICON_SIZE: i32 = 16;
 
@@ -68,7 +70,7 @@ fn fit_reaction_texture(texture: gtk::gdk::Texture, size: i32) -> gtk::gdk::Pain
 /// Decodes reaction emoji `bytes`, read from `path`, once for every emoji
 /// size. Small PNG and JPEG go through GTK's own decoders, at the file's
 /// size; everything else through gdk-pixbuf (glycin), scaled to
-/// `REACTION_EMOJI_SIZE` (the largest emoji size) here, so the GTK thread
+/// `JUMBO_EMOJI_SIZE` (the largest emoji size) here, so the GTK thread
 /// never scales. Runs on a worker thread.
 pub(crate) fn decode_reaction_bytes(
     bytes: Vec<u8>,
@@ -95,7 +97,7 @@ pub(crate) fn decode_reaction_bytes(
         crate::debug::trace_image_decode("pixbuf", path, crate::debug::ImageLoader::Pixbuf, || {
             let stream = gtk::gio::MemoryInputStream::from_bytes(&bytes);
             gdk_pixbuf::Pixbuf::from_stream(&stream, gtk::gio::Cancellable::NONE)
-                .map(|pixbuf| scale_reaction_pixbuf(&upright(pixbuf), REACTION_EMOJI_SIZE))
+                .map(|pixbuf| scale_reaction_pixbuf(&upright(pixbuf), JUMBO_EMOJI_SIZE))
         })
         .map_err(|error| classify_glib_error(&error))?;
     Ok(memory_texture(&scaled))

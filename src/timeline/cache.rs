@@ -978,7 +978,7 @@ pub(crate) mod decode {
         /// A static inline preview, capped at HiDPI display dimensions.
         Preview,
         /// A reaction emoji: small PNG and JPEG at full size, anything else
-        /// scaled to [`crate::timeline::reactions::REACTION_EMOJI_SIZE`] in
+        /// scaled to [`crate::timeline::reactions::JUMBO_EMOJI_SIZE`] in
         /// the worker.
         Reaction,
         /// A GIF or WebP loaded as an animation, by gdk-pixbuf's own task

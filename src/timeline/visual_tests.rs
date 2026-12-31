@@ -273,7 +273,7 @@ mod graphical {
     }
 
     #[test]
-    fn message_emoji_render_inline_at_22px_and_jumbo_at_reaction_size() {
+    fn message_emoji_render_inline_at_22px_and_jumbo_at_32px() {
         run_gtk_test(|| {
             crate::timeline::row::register_timeline_css();
             let temp_dir = TempTestDir::new("visual-message-emoji");
@@ -310,7 +310,7 @@ mod graphical {
             window.destroy();
 
             let inline_size = crate::message_markup::INLINE_EMOJI_SIZE as u32;
-            let jumbo_size = crate::timeline::reactions::REACTION_EMOJI_SIZE as u32;
+            let jumbo_size = crate::timeline::reactions::JUMBO_EMOJI_SIZE as u32;
             assert_eq!(inline_custom, inline_size, "inline custom emoji");
             assert!(
                 jumbo_custom >= jumbo_size,
