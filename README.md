@@ -392,6 +392,13 @@ display size. For a smaller footprint still, quit Conduit and restart with
 `GSK_RENDERER` is set) and uses stricter allocator settings on Linux systems
 with glibc, at some cost in scrolling and rendering speed.
 
+### Copy on selection
+
+In **Preferences → Reading**, enable **Copy on selection** to copy read-only
+text with a left-button selection or Shift and the navigation keys. This
+includes messages and code. Editable fields are excluded. The switch is off
+by default because clipboard history and sync tools may retain Slack text.
+
 ## Troubleshooting and support
 
 - For an OAuth workspace with a newly required user scope, update the Slack app,
