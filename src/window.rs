@@ -2666,6 +2666,39 @@ fn notification_target_resolution(
     }
 }
 
+fn composer_typing_key(key: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> bool {
+    use gtk::gdk::ModifierType as M;
+    !state.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK | M::HYPER_MASK)
+        && (composes_text(key)
+            || key
+                .to_unicode()
+                .is_some_and(|c| !c.is_control() && !c.is_whitespace()))
+}
+
+/// Dead keys and Compose start an input-method sequence. They carry no
+/// character of their own, but the composer must receive them, or the letter
+/// that follows arrives without its accent.
+fn composes_text(key: gtk::gdk::Key) -> bool {
+    key == gtk::gdk::Key::Multi_key || key.name().is_some_and(|name| name.starts_with("dead_"))
+}
+
+/// Picks the composer that typing outside a text field goes to. Focus inside
+/// the message pane means the user is working in the main conversation, so it
+/// wins over an open thread. Anywhere else an open thread takes the text.
+fn type_to_compose_target(
+    focus_in_message_pane: bool,
+    thread_open: bool,
+    conversation_visible: bool,
+) -> Option<ComposerTarget> {
+    if conversation_visible && (focus_in_message_pane || !thread_open) {
+        Some(ComposerTarget::Message)
+    } else if thread_open {
+        Some(ComposerTarget::Thread)
+    } else {
+        None
+    }
+}
+
 fn is_focus_in_conversation_or_thread(window: &ConduitWindow) -> bool {
     let Some(focus) = window.focus() else {
         return false;
@@ -4136,7 +4169,23 @@ impl ConduitWindow {
             TimelineAction::OpenMedia(item) => self.open_media_viewer(item),
             TimelineAction::OpenThread(ts) => {
                 if let Some(channel_id) = self.visible_channel_id() {
-                    self.open_thread(&channel_id, &ts);
+                    let root = {
+                        let view = self.imp().workspace.view.borrow();
+                        view.channel_messages(&channel_id)
+                            .iter()
+                            .find(|m| m.ts == ts)
+                            .and_then(|m| m.thread_root_ts())
+                            .unwrap_or(&ts)
+                            .to_owned()
+                    };
+                    if self.selected_thread_ts().as_deref() != Some(&root)
+                        || !self.thread_pane().is_open()
+                    {
+                        self.open_thread(&channel_id, &root);
+                    }
+                    if self.selected_thread_ts().as_deref() == Some(&root) {
+                        self.focus_reply();
+                    }
                 }
             }
             TimelineAction::ToggleReaction { ts, name, add } => {
@@ -5152,6 +5201,7 @@ impl ConduitWindow {
             }
         });
         self.add_controller(edit_cancel_controller);
+        self.setup_type_to_compose();
         self.connect_close_request(|window| {
             if window.message_edit_submission_pending() {
                 window.set_status(&gettext("Wait for the edited message to finish saving."));
@@ -5510,7 +5560,7 @@ impl ConduitWindow {
     }
 
     fn schedule_draft_save(&self) {
-        if self.visible_channel_id().is_none() {
+        if self.visible_channel_id().is_none() && self.selected_thread_target().is_none() {
             return;
         }
         let generation = self.imp().draft_save_generation.get().saturating_add(1);
@@ -5589,15 +5639,8 @@ impl ConduitWindow {
     }
 
     fn update_current_drafts(&self) -> bool {
-        let Some(channel_id) = self.visible_channel_id() else {
-            return false;
-        };
-        let Some(channel_key) = self.draft_key(&channel_id, None) else {
-            return false;
-        };
-        let thread_key = self
-            .selected_thread_ts()
-            .and_then(|thread_ts| self.draft_key(&channel_id, Some(&thread_ts)));
+        let channel_key = self.composer_draft_key(ComposerTarget::Message);
+        let thread_key = self.composer_draft_key(ComposerTarget::Thread);
         let message_text = if self.message_edit_target() == Some(ComposerTarget::Message) {
             String::new()
         } else {
@@ -5610,7 +5653,7 @@ impl ConduitWindow {
         };
         {
             let mut drafts = self.imp().drafts.borrow_mut();
-            let mut changed = drafts.upsert(channel_key, &message_text);
+            let mut changed = channel_key.is_some_and(|key| drafts.upsert(key, &message_text));
             if let Some(thread_key) = thread_key {
                 changed |= drafts.upsert(thread_key, &thread_text);
             }
@@ -5729,9 +5772,10 @@ impl ConduitWindow {
             return;
         };
 
-        let current_key = self.visible_channel_id().and_then(|visible_channel_id| {
-            let visible_thread_ts = thread_ts.and_then(|_| self.selected_thread_ts());
-            self.draft_key(&visible_channel_id, visible_thread_ts.as_deref())
+        let current_key = self.composer_draft_key(if thread_ts.is_some() {
+            ComposerTarget::Thread
+        } else {
+            ComposerTarget::Message
         });
         let current_text = (current_key.as_ref() == Some(&key)).then(|| {
             if thread_ts.is_some() {
@@ -5906,6 +5950,69 @@ impl ConduitWindow {
         widget.connect_clicked(move |_| {
             if let Some(window) = weak_window.upgrade() {
                 callback(&window);
+            }
+        });
+    }
+
+    // Bubble only unhandled printable keys, preserving shortcuts, IME processing
+    // and the original key event (including the first character).
+    fn setup_type_to_compose(&self) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Bubble);
+        let weak = self.downgrade();
+        keys.connect_key_pressed(move |controller, key, _, state| {
+            let pass = glib::Propagation::Proceed;
+            if !composer_typing_key(key, state) {
+                return pass;
+            }
+            let Some(w) = weak.upgrade() else { return pass };
+            let imp = w.imp();
+            if w.visible_dialog().is_some()
+                || imp.content_stack.visible_child_name().as_deref() != Some("workspace")
+                || imp.media_viewer.borrow().as_ref().is_some_and(|v| {
+                    v.surface_stack.visible_child_name().as_deref() == Some("media")
+                })
+                || w.focus().is_some_and(|f| {
+                    f.is::<gtk::Editable>()
+                        || f.downcast_ref::<gtk::TextView>()
+                            .is_some_and(|t| t.is_editable())
+                        || f.ancestor(gtk::Popover::static_type()).is_some()
+                })
+            {
+                return pass;
+            }
+            let message_pane = imp.message_pane.get();
+            let focus_in_message_pane = w
+                .focus()
+                .is_some_and(|f| f == message_pane || f.is_ancestor(&message_pane));
+            let Some(target) = type_to_compose_target(
+                focus_in_message_pane,
+                w.thread_pane().is_open() && w.selected_thread_target().is_some(),
+                w.visible_channel_id().is_some(),
+            ) else {
+                return pass;
+            };
+            let entry = w.composer_text_view(target);
+            if entry.is_mapped()
+                && entry.is_sensitive()
+                && entry.is_editable()
+                && entry.grab_focus()
+                && controller.forward(&entry)
+            {
+                glib::Propagation::Stop
+            } else {
+                pass
+            }
+        });
+        self.add_controller(keys);
+    }
+
+    fn focus_reply(&self) {
+        self.imp().thread_entry.grab_focus();
+        let weak = self.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(w) = weak.upgrade().filter(|w| w.thread_pane().is_open()) {
+                w.imp().thread_entry.grab_focus();
             }
         });
     }
@@ -9689,18 +9796,20 @@ impl ConduitWindow {
             self.submit_message_edit();
             return;
         }
-        let Some(channel_id) = self.visible_channel_id() else {
-            self.set_status("Select a conversation");
-            return;
-        };
-        let thread_ts = match target {
-            ComposerTarget::Message => None,
+        let (channel_id, thread_ts) = match target {
+            ComposerTarget::Message => {
+                let Some(channel_id) = self.visible_channel_id() else {
+                    self.set_status("Select a conversation");
+                    return;
+                };
+                (channel_id, None)
+            }
             ComposerTarget::Thread => {
-                let Some(thread_ts) = self.selected_thread_ts() else {
+                let Some((channel_id, ts)) = self.selected_thread_target() else {
                     self.set_status("Open a thread");
                     return;
                 };
-                Some(thread_ts)
+                (channel_id, Some(ts))
             }
         };
         let draft = self.composer_rich_draft(target);
@@ -10003,11 +10112,10 @@ impl ConduitWindow {
     /// The draft scope a composer currently writes to: the visible channel,
     /// plus the open thread for the thread composer.
     fn composer_draft_key(&self, target: ComposerTarget) -> Option<DraftKey> {
-        let channel_id = self.visible_channel_id()?;
         match target {
-            ComposerTarget::Message => self.draft_key(&channel_id, None),
+            ComposerTarget::Message => self.draft_key(&self.visible_channel_id()?, None),
             ComposerTarget::Thread => {
-                let thread_ts = self.selected_thread_ts()?;
+                let (channel_id, thread_ts) = self.selected_thread_target()?;
                 self.draft_key(&channel_id, Some(&thread_ts))
             }
         }
@@ -14082,6 +14190,8 @@ impl ConduitWindow {
                     return;
                 };
                 match action {
+                    // Slack threads have one root. Reply on any child stays in this pane.
+                    TimelineAction::OpenThread(_) => window.focus_reply(),
                     // Replies are edited in the thread's own composer.
                     TimelineAction::EditMessage(ts) => {
                         window.edit_message_from_menu(ComposerTarget::Thread, &ts);

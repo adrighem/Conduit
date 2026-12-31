@@ -933,6 +933,17 @@ mod graphical {
     use super::*;
 
     #[test]
+    fn thread_input_text_caret_selects_without_editing() {
+        run_gtk_test(|| {
+            let widget = create_message_text_widget("Synthetic message", &test_context(), None);
+            let label = widget.downcast::<gtk::Label>().unwrap();
+            assert!(label.is_selectable() && label.gets_focus_on_click());
+            label.select_region(4, 7);
+            assert_eq!(label.selection_bounds(), Some((4, 7)));
+        });
+    }
+
+    #[test]
     fn giphy_command_message_renders_user_title_image_and_context() {
         run_gtk_test(|| {
             let message = cached_roundtrip(giphy_command_message());
