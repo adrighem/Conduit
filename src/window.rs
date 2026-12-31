@@ -595,6 +595,8 @@ mod imp {
         pub(super) pending_status_update: RefCell<Option<PendingStatusUpdate>>,
         pub(super) notified_huddle_call_id: RefCell<Option<String>>,
         pub drafts: RefCell<Drafts>,
+        pub(super) inbox_drafts: std::cell::OnceCell<gtk::Button>,
+        pub(super) inbox_unread: std::cell::OnceCell<gtk::Button>,
         pub draft_save_generation: Cell<u64>,
         pub draft_persist_pending: Cell<bool>,
         pub pending_sent_drafts: RefCell<HashMap<DraftKey, String>>,
@@ -5058,6 +5060,7 @@ impl ConduitWindow {
     }
 
     fn setup_sidebar_list(&self) {
+        self.setup_inbox();
         self.ensure_composer_format_control_css();
         let factory = {
             let weak_for_emojis = self.downgrade();
@@ -5616,6 +5619,7 @@ impl ConduitWindow {
     }
 
     fn persist_drafts(&self) {
+        self.refresh_draft_count();
         let Some(settings) = self.imp().settings.borrow().clone() else {
             return;
         };
@@ -10936,14 +10940,25 @@ impl ConduitWindow {
             .pending_ui_invalidations
             .borrow_mut()
             .clear_flags(UiInvalidations::THREADS_BADGE);
-        let unread = {
-            let view = self.imp().workspace.view.borrow();
-            self.imp()
-                .workspace
-                .threads
-                .borrow()
-                .unread_followed_count(view.followed_thread_keys())
-        };
+        let imp = self.imp();
+        let unread = imp
+            .workspace
+            .threads
+            .borrow()
+            .inbox_unread(imp.current_user_id.borrow().as_deref())
+            .count();
+        if let Some(b) = imp.inbox_unread.get() {
+            let label = gettext("Threads");
+            if unread > 0 {
+                b.set_label(&format!("{label} · {unread}"));
+                b.add_css_class("suggested-action");
+                b.remove_css_class("flat");
+            } else {
+                b.set_label(&label);
+                b.remove_css_class("suggested-action");
+                b.add_css_class("flat");
+            }
+        }
         let badge = &self.imp().threads_unread_badge;
         badge.set_visible(unread > 0);
         badge.set_label(&if unread > 99 {
@@ -13757,6 +13772,7 @@ impl ConduitWindow {
     }
 
     fn sync_workspace_chrome(&self) {
+        self.refresh_draft_count();
         let imp = self.imp();
         self.sync_back_button();
         let (main_view, sidebar_mode) = {
@@ -14098,11 +14114,29 @@ impl ConduitWindow {
     /// first page arrives.
     fn followed_thread_roots(&self) -> Vec<(String, SlackMessage)> {
         let view = self.imp().workspace.view.borrow();
-        self.imp()
-            .workspace
-            .threads
-            .borrow()
-            .followed_roots(view.followed_thread_keys())
+        let catalog = self.imp().workspace.threads.borrow();
+        let mut roots = catalog.followed_roots(view.followed_thread_keys());
+        let user = self.imp().current_user_id.borrow();
+        let mut unread = catalog.inbox_unread(user.as_deref()).collect::<Vec<_>>();
+        unread.sort_by(|a, b| b.latest_reply.cmp(&a.latest_reply));
+        let keys = unread
+            .iter()
+            .map(|r| (r.key.channel_id.as_str(), r.key.root_ts.as_str()))
+            .collect::<HashSet<_>>();
+        roots.retain(|(channel, root)| !keys.contains(&(channel.as_str(), root.ts.as_str())));
+        unread
+            .into_iter()
+            .map(|r| {
+                let mut root = r.root.as_deref().cloned().unwrap_or_else(|| SlackMessage {
+                    ts: r.key.root_ts.clone(),
+                    text: Some(gettext("Open thread to load the original message")),
+                    ..Default::default()
+                });
+                root.reply_count = Some(r.reply_count);
+                (r.key.channel_id.clone(), root)
+            })
+            .chain(roots)
+            .collect()
     }
 
     fn populate_threads(&self) {
@@ -16158,6 +16192,7 @@ fn load_application_settings() -> gio::Settings {
 }
 
 mod canvas_tabs;
+mod inbox;
 mod media_popout;
 mod media_save;
 
