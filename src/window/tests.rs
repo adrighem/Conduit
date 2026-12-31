@@ -3110,7 +3110,7 @@ fn window_template_preserves_adaptive_and_accessible_boundaries() {
         "<property name=\"name\">threads</property>",
         "<property name=\"name\">files</property>",
         "<property name=\"name\">saved</property>",
-        "GtkSwitch\" id=\"sidebar_unread_filter_switch",
+        "GtkToggleButton\" id=\"sidebar_unread_filter_switch",
         "Show Only Unread Conversations",
         "GtkLabel\" id=\"message_status_label",
         "AdwToggleGroup\" id=\"conversation_tab_bar",

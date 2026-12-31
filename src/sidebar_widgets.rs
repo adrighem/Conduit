@@ -18,7 +18,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-use crate::sidebar::{KeyedSidebarItem, SidebarItemModel};
+use crate::sidebar::{KeyedSidebarItem, SidebarItemKey, SidebarItemModel, SidebarSectionKind};
 use crate::window::{sidebar_context_menu_key, sidebar_section_accessible_label};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -520,7 +520,15 @@ impl ConversationRowWidgets {
         self.huddle.set_visible(model.huddle_active);
 
         if let Some(label) = model.mention_badge_label() {
+            self.mention.set_css_classes(&["mention-badge-pill"]);
+            self.mention
+                .set_tooltip_text(Some("Unread mentions or direct messages"));
             self.mention.set_text(&label);
+            self.mention.set_visible(true);
+        } else if model.unread && !model.muted {
+            self.mention.set_css_classes(&["conversation-unread-dot"]);
+            self.mention.set_tooltip_text(Some("Unread messages"));
+            self.mention.set_text("");
             self.mention.set_visible(true);
         } else {
             self.mention.set_text("");
@@ -876,6 +884,22 @@ pub(crate) fn build_sidebar_factory(
                     let current_gen = skeleton.status_generation.get().saturating_add(1);
                     skeleton.status_generation.set(current_gen);
                     let emojis = emojis_for_row.unwrap_or_default();
+                    // Rows are pooled. Style by actual section membership, including
+                    // priority group DMs, and clear the class when a row moves.
+                    if matches!(
+                        item.key,
+                        SidebarItemKey::Conversation {
+                            section: Some(SidebarSectionKind::Priority),
+                            ..
+                        }
+                    ) {
+                        skeleton.conversation.content.add_css_class("priority-chat");
+                    } else {
+                        skeleton
+                            .conversation
+                            .content
+                            .remove_css_class("priority-chat");
+                    }
                     skeleton.conversation.update(
                         model,
                         &emojis,
@@ -889,7 +913,20 @@ pub(crate) fn build_sidebar_factory(
                     #[cfg(test)]
                     SIDEBAR_ROW_UPDATES.with(|c| c.set(c.get() + 1));
                     let widgets = &skeleton.section_header;
-                    widgets.header.set_text(title);
+                    if matches!(
+                        item.key,
+                        SidebarItemKey::SectionHeader(SidebarSectionKind::Priority)
+                    ) {
+                        widgets.content.add_css_class("priority-header");
+                        widgets.header.set_text(&format!("★  {title}"));
+                        widgets.header.set_margin_top(6);
+                        widgets.header.set_margin_bottom(6);
+                    } else {
+                        widgets.content.remove_css_class("priority-header");
+                        widgets.header.set_text(title);
+                        widgets.header.set_margin_top(12);
+                        widgets.header.set_margin_bottom(3);
+                    }
                     widgets.disclosure.set_icon_name(Some(if *collapsed {
                         "pan-end-symbolic"
                     } else {
