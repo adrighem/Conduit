@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conduit · Slack setup</title>
+<style>
+:root{color-scheme:light dark;font:17px/1.58 system-ui,sans-serif}
+body{margin:5vh auto;padding:0 1.2rem;max-width:42rem}
+h1,h2{line-height:1.15;letter-spacing:-.03em}h2{font-size:1.23rem;margin-top:1.7rem}
+header{color:#9165dd;font-weight:750;letter-spacing:.14em;font-size:.8rem}
+section,details{border:1px solid #8886;border-radius:16px;padding:1rem;margin:1.3rem 0}
+section h2{margin:0}p{margin:.7rem 0}li{margin:.8rem 0}
+a{color:light-dark(#5c2bb5,#c8afff)}.button{display:inline-block;background:#6238bd;color:white;
+font-weight:650;border-radius:10px;padding:.65rem 1rem;text-decoration:none;margin:.4rem 0}
+summary{cursor:pointer;font-weight:600}pre{overflow:auto;font-size:.85rem}
+</style>
+<header>CONDUIT / DESKTOP</header>
+<h1>Connect to Slack</h1>
+<section><h2>Reinstalling on the same workspace?</h2>
+<p>Reuse your <a href="https://api.slack.com/apps">existing Conduit Desktop app</a>.
+If Conduit is already signed in and shows <b>Online using Socket Mode</b> in Preferences, you’re done.
+Otherwise start at step 1 below. Your app’s permissions and subscriptions stay in Slack.</p></section>
+<h2>Setting up a new Slack app?</h2>
+<p>Choose your workspace, review the permissions and click <b>Create</b>.
+This configures 27 user permissions, PKCE, Socket Mode and 23 event subscriptions.
+No bot or Slack CLI is needed.</p>
+<a class="button" href="https://api.slack.com/apps?new_app=1&amp;manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22Conduit+Desktop%22%7D%2C%22oauth_config%22%3A%7B%22redirect_urls%22%3A%5B%22http%3A%2F%2F127.0.0.1%3A8934%2Fcallback%22%5D%2C%22scopes%22%3A%7B%22user%22%3A%5B%22channels%3Aread%22%2C%22channels%3Ahistory%22%2C%22channels%3Awrite%22%2C%22groups%3Aread%22%2C%22groups%3Ahistory%22%2C%22groups%3Awrite%22%2C%22im%3Aread%22%2C%22im%3Ahistory%22%2C%22im%3Awrite%22%2C%22mpim%3Aread%22%2C%22mpim%3Ahistory%22%2C%22mpim%3Awrite%22%2C%22team%3Aread%22%2C%22users%3Aread%22%2C%22users%3Aread.email%22%2C%22users.profile%3Aread%22%2C%22users.profile%3Awrite%22%2C%22usergroups%3Aread%22%2C%22emoji%3Aread%22%2C%22chat%3Awrite%22%2C%22search%3Aread%22%2C%22stars%3Aread%22%2C%22stars%3Awrite%22%2C%22reactions%3Aread%22%2C%22reactions%3Awrite%22%2C%22files%3Aread%22%2C%22files%3Awrite%22%5D%7D%2C%22pkce_enabled%22%3Atrue%7D%2C%22settings%22%3A%7B%22socket_mode_enabled%22%3Atrue%2C%22event_subscriptions%22%3A%7B%22user_events%22%3A%5B%22message.channels%22%2C%22message.groups%22%2C%22message.im%22%2C%22message.mpim%22%2C%22reaction_added%22%2C%22reaction_removed%22%2C%22user_change%22%2C%22user_huddle_changed%22%2C%22channel_archive%22%2C%22channel_created%22%2C%22channel_deleted%22%2C%22channel_left%22%2C%22channel_rename%22%2C%22channel_unarchive%22%2C%22group_archive%22%2C%22group_left%22%2C%22group_rename%22%2C%22group_unarchive%22%2C%22im_created%22%2C%22member_joined_channel%22%2C%22member_left_channel%22%2C%22file_change%22%2C%22file_deleted%22%5D%7D%2C%22org_deploy_enabled%22%3Afalse%2C%22token_rotation_enabled%22%3Afalse%7D%7D">Create Conduit Desktop in Slack ↗</a>
+<h2>Finish connecting</h2>
+<ol>
+<li>In Slack’s <b>Basic Information</b>, copy the <b>Client ID</b>. Enter it in Conduit, choose <b>Connect Workspace</b> and approve access in Slack.</li>
+<li>If live updates aren’t configured, open <b>Basic Information → App-Level Tokens → Generate Token and Scopes</b>. Give the token a device name, select only <code>connections:write</code> and generate it. Skip generation if you already have the app token for this device.</li>
+<li>Paste the <code>xapp-</code> token directly into <b>Conduit → Preferences → Realtime updates</b>, apply it and fully quit and reopen Conduit. Keep the token in the system keyring and out of this file.</li>
+</ol>
+<p><b>Check delivery.</b> Look for <b>Online using Socket Mode</b> in Preferences. Test an incoming DM and a channel message without refreshing.</p>
+<details><summary>View or copy the Slack manifest</summary>
+<p>If the button opens a blank form, choose <b>Create New App → From an app manifest → JSON</b> and paste this configuration. For existing apps, preserve any custom settings.</p>
+<pre>{
+  "display_information": {
+    "name": "Conduit Desktop"
+  },
+  "oauth_config": {
+    "redirect_urls": [
+      "http://127.0.0.1:8934/callback"
+    ],
+    "scopes": {
+      "user": [
+        "channels:read",
+        "channels:history",
+        "channels:write",
+        "groups:read",
+        "groups:history",
+        "groups:write",
+        "im:read",
+        "im:history",
+        "im:write",
+        "mpim:read",
+        "mpim:history",
+        "mpim:write",
+        "team:read",
+        "users:read",
+        "users:read.email",
+        "users.profile:read",
+        "users.profile:write",
+        "usergroups:read",
+        "emoji:read",
+        "chat:write",
+        "search:read",
+        "stars:read",
+        "stars:write",
+        "reactions:read",
+        "reactions:write",
+        "files:read",
+        "files:write"
+      ]
+    },
+    "pkce_enabled": true
+  },
+  "settings": {
+    "socket_mode_enabled": true,
+    "event_subscriptions": {
+      "user_events": [
+        "message.channels",
+        "message.groups",
+        "message.im",
+        "message.mpim",
+        "reaction_added",
+        "reaction_removed",
+        "user_change",
+        "user_huddle_changed",
+        "channel_archive",
+        "channel_created",
+        "channel_deleted",
+        "channel_left",
+        "channel_rename",
+        "channel_unarchive",
+        "group_archive",
+        "group_left",
+        "group_rename",
+        "group_unarchive",
+        "im_created",
+        "member_joined_channel",
+        "member_left_channel",
+        "file_change",
+        "file_deleted"
+      ]
+    },
+    "org_deploy_enabled": false,
+    "token_rotation_enabled": false
+  }
+}</pre></details>
+<p><small>This page stores no credentials. It contacts Slack only when you follow a link.</small></p>
+</html>
