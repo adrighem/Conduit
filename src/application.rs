@@ -25,11 +25,10 @@ use gtk::glib::variant::{StaticVariantType, ToVariant};
 use gtk::{gio, glib};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
-use std::collections::HashMap;
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::rc::Rc;
-use std::time::Duration;
 
 use crate::attention_settings::{self, TermListKind};
 use crate::auth::AppTokenStore;
@@ -43,7 +42,7 @@ const OPEN_CONVERSATION_ACTION: &str = "app.open-conversation";
 const OPEN_THREAD_ACTION: &str = "app.open-thread";
 const ABOUT_ICON_NAME: &str = config::APPLICATION_ID;
 const ABOUT_LOGO_SIZE: i32 = 192;
-const NOTIFICATION_LIFETIME: Duration = Duration::from_secs(10);
+
 const MAX_EXTERNAL_SLACK_URIS: usize = 16;
 const PIPELINE_COUNTER_SAMPLE_INTERVAL_SECONDS: u32 = 60;
 
@@ -307,18 +306,97 @@ fn bind_notification_control_sensitivity(
     });
 }
 
-fn notification_preferences_group(
+fn present_filter_editor(window: &ConduitWindow, settings: &gio::Settings) {
+    let view = gtk::TextView::builder()
+        .monospace(true)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .accepts_tab(false)
+        .build();
+    let buffer = view.buffer();
+    let stored = settings.string(config::NOTIFICATIONS_FILTER_V1_KEY);
+    let pretty = serde_json::from_str::<serde_json::Value>(&stored)
+        .ok()
+        .and_then(|v| serde_json::to_string_pretty(&v).ok());
+    buffer.set_text(pretty.as_deref().unwrap_or(&stored));
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&view)
+        .min_content_height(220)
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let error = gtk::Label::builder().wrap(true).xalign(0.0).build();
+    error.add_css_class("error");
+    content.append(&scroll);
+    content.append(&error);
+    let dialog=adw::AlertDialog::builder().heading("Custom notification filter")
+        .body("Any rule can match. Within a rule all fields must match. Use mention (me, broadcast, any), dm or thread (true or false), or lists of channels (IDs), from (user IDs), contains and exclude.")
+        .extra_child(&content).close_response("cancel").build();
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("save", "Save");
+    dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+    let weak = dialog.downgrade();
+    let validate = move |buffer: &gtk::TextBuffer| {
+        if let Some(dialog) = weak.upgrade() {
+            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            let result = crate::attention::filter::Filter::parse(&text);
+            dialog.set_response_enabled("save", result.is_ok());
+            error.set_text(&result.err().unwrap_or_default());
+        }
+    };
+    validate(&buffer);
+    buffer.connect_changed(validate);
+    let settings = settings.clone();
+    dialog.connect_response(Some("save"), move |_, _| {
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        if crate::attention::filter::Filter::parse(&text).is_ok() {
+            let _ = settings.set_string(config::NOTIFICATIONS_FILTER_V1_KEY, &text);
+        }
+    });
+    dialog.present(Some(window));
+    view.grab_focus();
+}
+
+pub(crate) fn notification_preferences_group(
     settings: &gio::Settings,
     window: &ConduitWindow,
 ) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title(gettext("Notifications"))
         .description(gettext(
-            "Matching ignores case and accents, uses complete words or phrases, and keeps punctuation significant.",
+            "Unread indicators stay visible even when desktop alerts are off. Muted conversations stay silent.",
         ))
         .build();
 
     let mut dependent_rows = Vec::<(gtk::Widget, &'static str, &'static [&'static str])>::new();
+    const MODES: [&str; 5] = ["standard", "all", "tags", "personal", "custom"];
+    let mode = adw::ComboRow::builder()
+        .title("Notify me about")
+        .model(&gtk::StringList::new(&[
+            "Selected triggers",
+            "All messages",
+            "@me, @here, @channel and @everyone",
+            "Only @me",
+            "Custom JSON",
+        ]))
+        .selected(
+            MODES
+                .iter()
+                .position(|v| *v == settings.string(config::NOTIFICATIONS_MODE_V1_KEY).as_str())
+                .unwrap_or(0) as u32,
+        )
+        .build();
+    let custom = adw::ActionRow::builder()
+        .title("Edit JSON filter")
+        .subtitle("Rules run locally on this device")
+        .activatable(true)
+        .build();
+    custom.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    let owner = window.downgrade();
+    let prefs = settings.clone();
+    custom.connect_activated(move |_| {
+        if let Some(window) = owner.upgrade() {
+            present_filter_editor(&window, &prefs);
+        }
+    });
     for spec in NOTIFICATION_SWITCHES {
         let row = adw::SwitchRow::builder()
             .title(gettext(spec.title))
@@ -337,6 +415,10 @@ fn notification_preferences_group(
             ));
         }
         group.add(&row);
+        if spec.key == config::NOTIFICATIONS_ENABLED_V1_KEY {
+            group.add(&mode);
+            group.add(&custom);
+        }
     }
 
     for spec in NOTIFICATION_TERM_LISTS {
@@ -378,6 +460,46 @@ fn notification_preferences_group(
         group.add(&row);
     }
 
+    bind_notification_control_sensitivity(
+        settings,
+        mode.upcast_ref(),
+        config::NOTIFICATIONS_MODE_V1_KEY,
+        MASTER_NOTIFICATION_DEPENDENCIES,
+    );
+    bind_notification_control_sensitivity(
+        settings,
+        custom.upcast_ref(),
+        config::NOTIFICATIONS_FILTER_V1_KEY,
+        MASTER_NOTIFICATION_DEPENDENCIES,
+    );
+    let rows = dependent_rows
+        .iter()
+        .map(|(row, _, _)| row.downgrade())
+        .collect::<Vec<_>>();
+    let update = move |selected: u32| {
+        custom.set_visible(selected == 4);
+        for row in rows.iter().filter_map(|row| row.upgrade()) {
+            row.set_visible(selected == 0);
+        }
+    };
+    let test = adw::ActionRow::builder()
+        .title(gettext("Send a test notification"))
+        .activatable(true)
+        .build();
+    test.set_action_name(Some("app.test-notification"));
+    group.add(&test);
+    update(mode.selected());
+    let saved = settings.clone();
+    mode.connect_selected_notify(move |mode| {
+        if let Some(key) = MODES.get(mode.selected() as usize) {
+            if saved
+                .set_string(config::NOTIFICATIONS_MODE_V1_KEY, key)
+                .is_ok()
+            {
+                update(mode.selected());
+            }
+        }
+    });
     for (row, writable_key, enabled_keys) in dependent_rows {
         bind_notification_control_sensitivity(settings, &row, writable_key, enabled_keys);
     }
@@ -642,8 +764,6 @@ mod imp {
         search_provider_registration: RefCell<Option<gio::RegistrationId>>,
         debug_enabled: Cell<bool>,
         pipeline_counter_sampler: RefCell<Option<glib::SourceId>>,
-        notification_generations: RefCell<HashMap<String, u64>>,
-        next_notification_generation: Cell<u64>,
     }
 
     impl ConduitApplication {
@@ -681,28 +801,6 @@ mod imp {
 
         pub(super) fn debug_enabled(&self) -> bool {
             self.debug_enabled.get()
-        }
-
-        pub(super) fn register_notification(&self, id: &str) -> u64 {
-            let generation = self.next_notification_generation.get().saturating_add(1);
-            self.next_notification_generation.set(generation);
-            self.notification_generations
-                .borrow_mut()
-                .insert(id.to_string(), generation);
-            generation
-        }
-
-        pub(super) fn forget_notification_if_current(&self, id: &str, generation: u64) -> bool {
-            let mut generations = self.notification_generations.borrow_mut();
-            if generations.get(id) != Some(&generation) {
-                return false;
-            }
-            generations.remove(id);
-            true
-        }
-
-        pub(super) fn forget_notification(&self, id: &str) {
-            self.notification_generations.borrow_mut().remove(id);
         }
     }
 
@@ -841,6 +939,15 @@ impl ConduitApplication {
             })
             .build();
         self.add_action_entries([
+            gio::ActionEntry::builder("test-notification")
+                .activate(|app: &Self, _, _| {
+                    let notification = gio::Notification::new("Conduit");
+                    notification.set_body(Some(
+                        "Desktop notifications are working. This is a local test.",
+                    ));
+                    app.send_notification(Some("desktop-test"), &notification);
+                })
+                .build(),
             quit_action,
             shortcuts_action,
             preferences_action,
@@ -970,26 +1077,14 @@ impl ConduitApplication {
                 .set_default_action_and_target_value(OPEN_CONVERSATION_ACTION, Some(&target));
         }
         let id = conversation_notification_id(workspace_id, channel_id);
-        let generation = self.imp().register_notification(&id);
+        // A stable conversation ID replaces older alerts. Leave the latest
+        // in notification history until the user opens or dismisses it.
         self.send_notification(Some(&id), &notification);
-
-        let application = self.downgrade();
-        glib::timeout_add_local_once(NOTIFICATION_LIFETIME, move || {
-            let Some(application) = application.upgrade() else {
-                return;
-            };
-            if application
-                .imp()
-                .forget_notification_if_current(&id, generation)
-            {
-                application.withdraw_notification(&id);
-            }
-        });
     }
 
     pub(crate) fn withdraw_conversation_notification(&self, workspace_id: &str, channel_id: &str) {
         let id = conversation_notification_id(workspace_id, channel_id);
-        self.imp().forget_notification(&id);
+
         self.withdraw_notification(&id);
     }
 
@@ -1006,13 +1101,13 @@ impl ConduitApplication {
         let target = conversation_target_variant(workspace_id, channel_id);
         notification.set_default_action_and_target_value(OPEN_CONVERSATION_ACTION, Some(&target));
         let id = huddle_notification_id(workspace_id, call_id);
-        self.imp().register_notification(&id);
+
         self.send_notification(Some(&id), &notification);
     }
 
     pub(crate) fn withdraw_huddle_notification(&self, workspace_id: &str, call_id: &str) {
         let id = huddle_notification_id(workspace_id, call_id);
-        self.imp().forget_notification(&id);
+
         self.withdraw_notification(&id);
     }
 
@@ -1203,10 +1298,15 @@ mod tests {
 
     #[test]
     fn notification_controls_cover_every_attention_setting_once() {
+        let additional_controls = [
+            config::NOTIFICATIONS_MODE_V1_KEY,
+            config::NOTIFICATIONS_FILTER_V1_KEY,
+        ];
         let control_keys = NOTIFICATION_SWITCHES
             .iter()
             .map(|spec| spec.key)
             .chain(NOTIFICATION_TERM_LISTS.iter().map(|spec| spec.key))
+            .chain(additional_controls)
             .collect::<std::collections::HashSet<_>>();
         let attention_keys = attention_settings::ATTENTION_SETTINGS_KEYS
             .into_iter()
@@ -1214,7 +1314,7 @@ mod tests {
 
         assert_eq!(control_keys, attention_keys);
         assert_eq!(
-            NOTIFICATION_SWITCHES.len() + NOTIFICATION_TERM_LISTS.len(),
+            NOTIFICATION_SWITCHES.len() + NOTIFICATION_TERM_LISTS.len() + additional_controls.len(),
             attention_settings::ATTENTION_SETTINGS_KEYS.len()
         );
     }
@@ -1296,21 +1396,6 @@ mod tests {
         assert_eq!(title, "Slack huddle available");
         assert_eq!(body, "Open Conduit to view details.");
         assert!(!body.contains("participant"));
-    }
-
-    #[test]
-    fn notification_expiry_does_not_withdraw_a_newer_replacement() {
-        let state = imp::ConduitApplication::default();
-        let first = state.register_notification("message:1");
-        let second = state.register_notification("message:1");
-
-        assert!(!state.forget_notification_if_current("message:1", first));
-        assert!(state.forget_notification_if_current("message:1", second));
-        assert!(!state.forget_notification_if_current("message:1", second));
-
-        let manually_withdrawn = state.register_notification("message:2");
-        state.forget_notification("message:2");
-        assert!(!state.forget_notification_if_current("message:2", manually_withdrawn));
     }
 
     #[test]

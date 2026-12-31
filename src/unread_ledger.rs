@@ -69,7 +69,7 @@ pub(crate) enum MessageSignal {
 }
 
 /// Badge rule: DMs and group DMs badge every message from someone else;
-/// channels badge only direct @-mentions. Thread replies that are not
+/// channels badge direct mentions and broadcasts. Thread replies that are not
 /// broadcast to the channel never touch channel read state.
 pub(crate) fn message_signal(
     message: &SlackMessage,
@@ -81,7 +81,9 @@ pub(crate) fn message_signal(
         || !message.belongs_in_channel_timeline()
     {
         MessageSignal::Ignore
-    } else if is_direct_message || contains_direct_mention(&message.visible_text(), current_user_id)
+    } else if is_direct_message
+        || contains_direct_mention(&message.visible_text(), current_user_id)
+        || crate::attention::contains_broadcast_mention(&message.visible_text())
     {
         MessageSignal::Badge
     } else {
@@ -424,6 +426,11 @@ mod tests {
     fn channel_message_without_mention_is_unread_but_not_badged() {
         let plain = message("2.0", "U2", "hello all");
         let mention = message("3.0", "U2", "hey <@U1>");
+        let broadcast = message("4.0", "U2", "<!here> status");
+        assert_eq!(
+            message_signal(&broadcast, false, Some("U1")),
+            MessageSignal::Badge
+        );
         assert_eq!(
             message_signal(&plain, false, Some("U1")),
             MessageSignal::Unread

@@ -11,6 +11,9 @@ from gi.repository import Gio
 
 
 EXPECTED_KEYS = {
+    "notifications-mode-v1": ("s", "'standard'"),
+    "notifications-filter-v1": ("s", '\'{"rules":[{"mention":"me"},{"contains":["urgent","incident"],"exclude":["drill"]}]}\''),
+
     "notifications-enabled-v1": ("b", "true"),
     "notifications-direct-messages-v1": ("b", "true"),
     "notifications-mentions-and-names-v1": ("b", "true"),

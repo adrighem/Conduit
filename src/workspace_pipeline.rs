@@ -2304,6 +2304,8 @@ impl WorkspaceCoordinator {
         // cannot permanently suppress an otherwise relevant notification.
         let actively_reading = false;
         let candidate = AttentionCandidate {
+            channel: channel_id,
+            author: message.user.as_deref(),
             text: &visible_text,
             subtype: message.subtype.as_deref(),
             mutation: match kind {

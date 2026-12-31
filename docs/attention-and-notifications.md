@@ -8,12 +8,15 @@ that are likely to need the current user's attention.
 By default, Conduit notifies for:
 
 - Direct and group-direct messages.
-- Explicit Slack mentions of the current user.
+- Explicit Slack mentions of the current user and @here, @channel or @everyone broadcasts.
 - Configured names and aliases.
 - Configured keywords and phrases.
 - Replies in threads the current user started, participated in, or subscribed to.
 
-An ordinary non-self channel message still becomes locally unread, but does not notify.
+An ordinary incoming channel post shows a blue dot in the sidebar. Direct messages
+and mentions show a count. The default alert settings keep ordinary channel posts quiet.
+See [notification modes and custom JSON filters](notification-filters.md) to change which
+messages trigger a desktop alert.
 Membership join/leave events, other non-message noise, and self-authored messages become neither
 unread nor notifications. Muted or actively viewed messages can remain unread while desktop
 delivery is suppressed; historical deliveries and realtime observations classified as
@@ -49,9 +52,13 @@ Realtime messages then add delivery-specific stages:
    When display names are unavailable, it defers the candidate for resolution and repeats those
    checks before sending it to GNOME.
 
-Cache and Web API history use the shared classifier to build local attention, but do not claim or
+Cache and Web API history snapshots use the shared classifier to build local attention, but do not claim or
 send realtime notifications. This keeps classification policy out of the window and prevents a
 preference change during persistence or name resolution from delivering a stale candidate.
+
+When push is unavailable, the rotating fallback forwards new posts through the same
+persistence and notification checks as Socket Mode. Its per-conversation time cursor
+starts at session creation. Posts already in the workspace are skipped.
 
 ## Raw Slack Unread And Local Attention
 

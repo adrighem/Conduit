@@ -6,7 +6,9 @@ use gtk::prelude::*;
 use crate::attention::{normalize_configured_term, AttentionPreferences};
 use crate::config;
 
-pub(crate) const ATTENTION_SETTINGS_KEYS: [&str; 6] = [
+pub(crate) const ATTENTION_SETTINGS_KEYS: [&str; 8] = [
+    config::NOTIFICATIONS_MODE_V1_KEY,
+    config::NOTIFICATIONS_FILTER_V1_KEY,
     config::NOTIFICATIONS_ENABLED_V1_KEY,
     config::NOTIFICATIONS_DIRECT_MESSAGES_V1_KEY,
     config::NOTIFICATIONS_MENTIONS_AND_NAMES_V1_KEY,
@@ -42,7 +44,18 @@ impl TermListError {
 }
 
 pub(crate) fn load(settings: &gio::Settings) -> AttentionPreferences {
+    use crate::attention::filter::{Filter, Mode};
     AttentionPreferences {
+        mode: match settings.string(config::NOTIFICATIONS_MODE_V1_KEY).as_str() {
+            "all" => Mode::All,
+            "tags" => Mode::Tags,
+            "personal" => Mode::Personal,
+            "custom" => Mode::Custom(
+                Filter::parse(&settings.string(config::NOTIFICATIONS_FILTER_V1_KEY))
+                    .unwrap_or_default(),
+            ),
+            _ => Mode::Standard,
+        },
         desktop_notifications: settings.boolean(config::NOTIFICATIONS_ENABLED_V1_KEY),
         direct_messages: settings.boolean(config::NOTIFICATIONS_DIRECT_MESSAGES_V1_KEY),
         mentions_and_names: settings.boolean(config::NOTIFICATIONS_MENTIONS_AND_NAMES_V1_KEY),

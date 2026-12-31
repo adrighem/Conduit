@@ -1,3 +1,5 @@
+pub const NOTIFICATIONS_FILTER_V1_KEY: &str = "notifications-filter-v1";
+pub const NOTIFICATIONS_MODE_V1_KEY: &str = "notifications-mode-v1";
 use std::path::PathBuf;
 
 pub const APPLICATION_ID: &str = "eu.vanadrighem.conduit";
