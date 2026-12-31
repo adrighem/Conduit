@@ -350,6 +350,21 @@ navigation.
 Workspace-scoped links must match the connected workspace. Ordinary Slack HTTPS
 links remain in the browser unless Slack or the browser hands off a `slack://` URI.
 
+### Voice messages and huddles
+
+Click the microphone beside **+** in a channel, DM or thread to start recording.
+The timer and controls appear inside the composer. Click the check mark to stop and attach up to five minutes of audio. Play or remove the clip before sending.
+Escape discards the recording. Only **Send** uploads it as an MP3 through Slack file
+uploads. The workspace app needs file upload access. This does not create Slack's
+proprietary audio clip or request a transcription.
+
+The recorder uses FFmpeg with PulseAudio input and libmp3lame. The Flatpak needs the
+PulseAudio socket. The recording is staged locally as a private file in the app cache.
+Attached files can remain there with unsent drafts. Removing the attachment deletes it.
+
+Click the headphones in the conversation header to copy
+the huddle link or start or join the call in Slack. Slack handles audio and video.
+
 ### Keyboard shortcuts
 
 | Action | Shortcut |
