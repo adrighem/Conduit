@@ -385,17 +385,15 @@ mod imp {
         #[template_child]
         pub sidebar_activity_page: TemplateChild<gtk::Box>,
         #[template_child]
-        pub refresh_button: TemplateChild<gtk::Button>,
-        #[template_child]
         pub sidebar_filter_entry: TemplateChild<gtk::SearchEntry>,
         #[template_child]
-        pub sidebar_unread_filter_switch: TemplateChild<gtk::Switch>,
+        pub sidebar_unread_filter_switch: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub sidebar_all: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub sidebar_dms: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub conversation_list: TemplateChild<gtk::ListView>,
-        #[template_child]
-        pub workspace_status_label: TemplateChild<gtk::Label>,
-        #[template_child]
-        pub connection_status_icon: TemplateChild<gtk::Image>,
         #[template_child]
         pub message_status_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -1327,6 +1325,23 @@ listview.conduit-sidebar-list > row {
 listview.conduit-sidebar-list .sidebar-row-content {
   padding: 1px 14px;
   border-radius: 9px;
+}
+listview.conduit-sidebar-list .priority-header {
+  color: var(--accent-color);
+  background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
+  border-radius: 9px;
+}
+listview.conduit-sidebar-list .sidebar-row-content.priority-chat {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 10%, transparent);
+  box-shadow: inset 3px 0 color-mix(in srgb, var(--accent-color) 55%, transparent);
+}
+listview.conduit-sidebar-list row:hover .sidebar-row-content.priority-chat {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 19%, transparent);
+}
+listview.conduit-sidebar-list.navigation-sidebar row .sidebar-row-content.active-conversation {
+  background-color: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+  box-shadow: none;
 }
 listview.navigation-sidebar label.status-emoji {
   line-height: 1;
@@ -5171,9 +5186,6 @@ impl ConduitWindow {
                     window.navigation_toggle_changed(group);
                 }
             });
-        self.connect_widget(&imp.refresh_button.get(), |window| {
-            window.refresh_conversations()
-        });
         self.connect_widget(&imp.send_button.get(), |window| {
             window.post_current_message()
         });
@@ -5240,13 +5252,20 @@ impl ConduitWindow {
             }
         });
 
-        let weak_window = self.downgrade();
-        imp.sidebar_unread_filter_switch
-            .connect_active_notify(move |_| {
-                if let Some(window) = weak_window.upgrade() {
-                    window.queue_ui_invalidations(UiInvalidations::SIDEBAR);
+        for tab in [
+            &imp.sidebar_all,
+            &imp.sidebar_unread_filter_switch,
+            &imp.sidebar_dms,
+        ] {
+            let weak = self.downgrade();
+            tab.connect_toggled(move |button| {
+                if button.is_active() {
+                    if let Some(window) = weak.upgrade() {
+                        window.queue_ui_invalidations(UiInvalidations::SIDEBAR);
+                    }
                 }
             });
+        }
 
         self.connect_text_view_send_shortcut(&imp.message_entry.get(), |window| {
             window.post_current_message()
@@ -6304,7 +6323,7 @@ impl ConduitWindow {
                 } else {
                     imp.send_button.remove_css_class("message-edit-action");
                     imp.send_button.add_css_class("suggested-action");
-                    imp.send_button.set_icon_name("mail-send-symbolic");
+                    imp.send_button.set_icon_name("conduit-send-symbolic");
                     imp.send_button
                         .set_tooltip_text(Some(&gettext("Send Message")));
                     imp.send_button
@@ -6339,7 +6358,8 @@ impl ConduitWindow {
                     imp.thread_send_button
                         .remove_css_class("message-edit-action");
                     imp.thread_send_button.add_css_class("suggested-action");
-                    imp.thread_send_button.set_icon_name("mail-send-symbolic");
+                    imp.thread_send_button
+                        .set_icon_name("conduit-send-symbolic");
                     imp.thread_send_button
                         .set_tooltip_text(Some(&gettext("Send Reply")));
                     imp.thread_send_button
@@ -6826,11 +6846,20 @@ impl ConduitWindow {
             return;
         }
         let provider = gtk::CssProvider::new();
-        provider.load_from_string(COMPOSER_FORMAT_CONTROL_CSS);
+        let design = gio::resources_lookup_data(
+            "/eu/vanadrighem/conduit/workspace.css",
+            gio::ResourceLookupFlags::NONE,
+        )
+        .ok();
+        let stylesheet = design
+            .as_ref()
+            .and_then(|b| std::str::from_utf8(b.as_ref()).ok())
+            .unwrap_or_default();
+        provider.load_from_string(&format!("{COMPOSER_FORMAT_CONTROL_CSS}\n{stylesheet}"));
         gtk::style_context_add_provider_for_display(
             &self.display(),
             &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
         );
         *self.imp().composer_format_css_provider.borrow_mut() = Some(provider);
     }
@@ -10846,13 +10875,12 @@ impl ConduitWindow {
             self.reset_composer_upload_progress(target);
         }
         imp.sidebar_filter_entry.set_text("");
-        imp.sidebar_unread_filter_switch.set_active(false);
+        imp.sidebar_all.set_active(true);
         imp.workspace_title_label.set_title(&gettext("Workspace"));
         imp.workspace_title_label.set_subtitle("");
         imp.workspace_title_label.set_tooltip_text(None);
         imp.workspace_title_label
             .update_property(&[gtk::accessible::Property::Description("")]);
-        imp.workspace_status_label.set_label("");
         imp.message_status_label.set_label("");
         imp.workspace_split.set_show_content(false);
         self.close_thread_pane();
@@ -11210,42 +11238,8 @@ impl ConduitWindow {
         );
         let status = gettext(presentation.status);
         imp.connection_label.set_label(&status);
-        imp.workspace_status_label.set_label(&status);
         imp.workspace_split
             .set_sensitive(presentation.workspace_interactive);
-
-        let (icon_name, tooltip) = match imp.workspace.lifecycle() {
-            WorkspaceLifecycle::Ready => (
-                match imp.realtime_status.get().phase {
-                    RealtimePhase::Online => "network-wired-symbolic",
-                    RealtimePhase::Connecting => "network-wireless-acquiring-symbolic",
-                    RealtimePhase::Reconnecting | RealtimePhase::NotConfigured => {
-                        "network-wired-offline-symbolic"
-                    }
-                    RealtimePhase::ConfigurationError => "dialog-warning-symbolic",
-                },
-                gettext(match imp.realtime_status.get().phase {
-                    RealtimePhase::Online => "Realtime updates online",
-                    RealtimePhase::Connecting => "Connecting realtime updates...",
-                    RealtimePhase::Reconnecting => "Realtime connection interrupted; retrying...",
-                    RealtimePhase::NotConfigured => "Realtime updates are not configured",
-                    RealtimePhase::ConfigurationError => "Realtime updates could not be configured",
-                }),
-            ),
-            WorkspaceLifecycle::Connecting | WorkspaceLifecycle::Syncing => (
-                "network-wireless-acquiring-symbolic",
-                gettext("Connecting to Slack..."),
-            ),
-            WorkspaceLifecycle::Disconnected | WorkspaceLifecycle::AuthenticationRequired => {
-                ("network-wired-offline-symbolic", gettext("Disconnected"))
-            }
-            WorkspaceLifecycle::Degraded | WorkspaceLifecycle::StartupFailed => (
-                "dialog-warning-symbolic",
-                gettext("Connection degraded; retrying..."),
-            ),
-        };
-        imp.connection_status_icon.set_icon_name(Some(icon_name));
-        imp.connection_status_icon.set_tooltip_text(Some(&tooltip));
 
         imp.connect_button
             .set_sensitive(imp.workspace.lifecycle() != WorkspaceLifecycle::Connecting);
@@ -12027,9 +12021,9 @@ impl ConduitWindow {
         if changed_channel_ids.is_empty() {
             return true;
         }
-        if self.imp().sidebar_unread_filter_switch.is_active() {
-            // Unread state changes add or remove rows, so membership is not
-            // stable enough for incremental row updates.
+        if !self.imp().sidebar_all.is_active() {
+            // A changed timestamp can move the row just as an unread change
+            // can affect membership. Reconcile positions in the frame flush.
             return false;
         }
         let started = Instant::now();
@@ -12355,8 +12349,15 @@ impl ConduitWindow {
                 .huddle
                 .as_ref()
                 .map(|huddle| huddle.channel_id.clone());
+            let dms_only = imp.sidebar_dms.is_active();
             let model = sidebar::build_sidebar_list(
-                conversations.iter(),
+                conversations.iter().filter(|c| {
+                    !dms_only
+                        || matches!(
+                            sidebar::conversation_kind(c),
+                            ConversationKind::DirectMessage | ConversationKind::GroupDirectMessage
+                        )
+                }),
                 &user_names,
                 sidebar::SidebarBuildOptions {
                     selected_channel: selected_channel.as_deref(),

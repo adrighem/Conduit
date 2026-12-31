@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
   <gresource prefix="/eu/vanadrighem/conduit">
+    <file>workspace.css</file>
     <file preprocess="xml-stripblanks">window.ui</file>
     <file preprocess="xml-stripblanks">shortcuts-dialog.ui</file>
     <file>icons/hicolor/scalable/status/channel-public-symbolic.svg</file>
@@ -13,5 +14,12 @@
     <file alias="icons/hicolor/128x128/apps/eu.vanadrighem.conduit.png">../data/icons/hicolor/128x128/apps/eu.vanadrighem.conduit.png</file>
     <file alias="icons/hicolor/256x256/apps/eu.vanadrighem.conduit.png">../data/icons/hicolor/256x256/apps/eu.vanadrighem.conduit.png</file>
     <file alias="icons/hicolor/512x512/apps/eu.vanadrighem.conduit.png">../data/icons/hicolor/512x512/apps/eu.vanadrighem.conduit.png</file>
+    <file>icons/hicolor/scalable/actions/conduit-chat-symbolic.svg</file>
+    <file>icons/hicolor/scalable/actions/conduit-bell-symbolic.svg</file>
+    <file>icons/hicolor/scalable/actions/conduit-threads-symbolic.svg</file>
+    <file>icons/hicolor/scalable/actions/conduit-files-symbolic.svg</file>
+    <file>icons/hicolor/scalable/actions/conduit-bookmark-symbolic.svg</file>
+    <file>icons/hicolor/scalable/actions/conduit-send-symbolic.svg</file>
+    <file>icons/hicolor/scalable/actions/conduit-compose-symbolic.svg</file>
   </gresource>
 </gresources>

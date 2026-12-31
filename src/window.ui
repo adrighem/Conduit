@@ -227,7 +227,7 @@
                                         <property name="spacing">2</property>
                                         <child>
                                           <object class="GtkImage">
-                                            <property name="icon-name">view-list-symbolic</property>
+                                            <property name="icon-name">conduit-chat-symbolic</property>
                                             <property name="pixel-size">22</property>
                                             <property name="halign">center</property>
                                             <style>
@@ -259,7 +259,7 @@
                                         <property name="spacing">2</property>
                                         <child>
                                           <object class="GtkImage">
-                                            <property name="icon-name">emblem-important-symbolic</property>
+                                            <property name="icon-name">conduit-bell-symbolic</property>
                                             <property name="pixel-size">22</property>
                                             <property name="halign">center</property>
                                             <style>
@@ -304,7 +304,7 @@
                                         <property name="spacing">2</property>
                                         <child>
                                           <object class="GtkImage">
-                                            <property name="icon-name">mail-replied-symbolic</property>
+                                            <property name="icon-name">conduit-threads-symbolic</property>
                                             <property name="pixel-size">22</property>
                                             <property name="halign">center</property>
                                             <style>
@@ -347,7 +347,7 @@
                                         <property name="spacing">2</property>
                                         <child>
                                           <object class="GtkImage">
-                                            <property name="icon-name">folder-documents-symbolic</property>
+                                            <property name="icon-name">conduit-files-symbolic</property>
                                             <property name="pixel-size">22</property>
                                             <property name="halign">center</property>
                                             <style>
@@ -377,7 +377,7 @@
                                         <property name="spacing">2</property>
                                         <child>
                                           <object class="GtkImage">
-                                            <property name="icon-name">starred-symbolic</property>
+                                            <property name="icon-name">conduit-bookmark-symbolic</property>
                                             <property name="pixel-size">22</property>
                                             <property name="halign">center</property>
                                             <style>
@@ -399,7 +399,31 @@
                         </child>
                           </object>
                         </child>
-                      </object>
+                        <child>
+                            <object class="GtkBox">
+                              <property name="orientation">vertical</property>
+                              <property name="vexpand">True</property>
+                              <property name="valign">end</property>
+                              <property name="spacing">6</property>
+                              <child>
+                                <object class="GtkButton">
+                                  <property name="icon-name">system-search-symbolic</property>
+                                  <property name="tooltip-text" translatable="yes">Jump to a conversation (Ctrl+K)</property>
+                                  <property name="action-name">win.switch-conversation</property>
+                                  <style><class name="flat"/></style>
+                                </object>
+                              </child>
+                              <child>
+                                <object class="GtkButton">
+                                  <property name="icon-name">emblem-system-symbolic</property>
+                                  <property name="tooltip-text" translatable="yes">Preferences (Ctrl+,)</property>
+                                  <property name="action-name">app.preferences</property>
+                                  <style><class name="flat"/></style>
+                                </object>
+                              </child>
+                            </object>
+                          </child>
+                        </object>
                     </property>
                   </object>
                 </child>
@@ -423,15 +447,10 @@
                               <object class="AdwHeaderBar">
                                 <property name="title-widget">
                                   <object class="AdwWindowTitle" id="workspace_title_label">
+                                    <style><class name="workspace-identity"/></style>
                                     <property name="title" translatable="yes">Workspace</property>
                                   </object>
                                 </property>
-                                <child type="end">
-                                  <object class="GtkButton" id="refresh_button">
-                                    <property name="icon-name">view-refresh-symbolic</property>
-                                    <property name="tooltip-text" translatable="yes">Refresh Conversations</property>
-                                  </object>
-                                </child>
                                 <child type="end">
                                   <object class="GtkMenuButton">
                                     <property name="icon-name">open-menu-symbolic</property>
@@ -461,33 +480,53 @@
                                             <property name="spacing">6</property>
                                                 <child>
                                                   <object class="GtkBox">
-                                                    <property name="orientation">horizontal</property>
-                                                    <property name="spacing">6</property>
-                                                    <child>
-                                                      <object class="GtkSearchEntry" id="sidebar_filter_entry">
-                                                        <property name="hexpand">True</property>
-                                                        <property name="placeholder-text" translatable="yes">Filter conversations</property>
-                                                      </object>
-                                                    </child>
-                                                    <child>
-                                                      <object class="GtkLabel" id="sidebar_unread_filter_label">
-                                                        <property name="label" translatable="yes">Unread</property>
-                                                        <property name="mnemonic-widget">sidebar_unread_filter_switch</property>
-                                                      </object>
-                                                    </child>
-                                                    <child>
-                                                      <object class="GtkSwitch" id="sidebar_unread_filter_switch">
-                                                        <property name="valign">center</property>
-                                                        <property name="tooltip-text" translatable="yes">Show Only Unread Conversations</property>
-                                                        <accessibility>
-                                                          <relation name="labelled-by">sidebar_unread_filter_label</relation>
-                                                        </accessibility>
-                                                      </object>
-                                                    </child>
-                                                  </object>
-                                                </child>
-                                                <child>
-                                                  <object class="GtkScrolledWindow">
+                                              <property name="spacing">7</property>
+                                              <child>
+                                                <object class="GtkSearchEntry" id="sidebar_filter_entry">
+                                                  <property name="hexpand">True</property>
+                                                  <property name="placeholder-text" translatable="yes">Filter conversations</property>
+                                                  <style><class name="chat-search"/></style>
+                                                </object>
+                                              </child>
+                                              <child>
+                                                <object class="GtkButton">
+                                                  <property name="action-name">win.new-message</property>
+                                                  <property name="tooltip-text" translatable="yes">New message</property>
+                                                  <property name="icon-name">conduit-compose-symbolic</property>
+                                                  <style><class name="compose-shortcut"/></style>
+                                                </object>
+                                              </child>
+                                            </object>
+                                          </child>
+                                          <child>
+                                            <object class="GtkBox">
+                                              <property name="homogeneous">True</property>
+                                              <property name="spacing">3</property>
+                                              <style><class name="chat-filters"/></style>
+                                              <child>
+                                                <object class="GtkToggleButton" id="sidebar_all">
+                                                  <property name="label" translatable="yes">All</property>
+                                                  <property name="active">True</property>
+                                                </object>
+                                              </child>
+                                              <child>
+                                                <object class="GtkToggleButton" id="sidebar_unread_filter_switch">
+                                                  <property name="label" translatable="yes">Unread</property>
+                                                  <property name="group">sidebar_all</property>
+                                                  <property name="tooltip-text" translatable="yes">Show Only Unread Conversations</property>
+                                                </object>
+                                              </child>
+                                              <child>
+                                                <object class="GtkToggleButton" id="sidebar_dms">
+                                                  <property name="label" translatable="yes">DMs</property>
+                                                  <property name="group">sidebar_all</property>
+                                                  <property name="tooltip-text" translatable="yes">Direct and group messages</property>
+                                                </object>
+                                              </child>
+                                            </object>
+                                          </child>
+                                          <child>
+                                            <object class="GtkScrolledWindow">
                                                     <property name="vexpand">True</property>
                                                     <property name="child">
                                                       <object class="GtkListView" id="conversation_list">
@@ -516,29 +555,6 @@
                                     </child>
                                   </object>
                                 </child>
-                                <child>
-                                  <object class="GtkBox">
-                                    <property name="orientation">horizontal</property>
-                                    <property name="spacing">6</property>
-                                    <child>
-                                      <object class="GtkLabel" id="workspace_status_label">
-                                        <property name="hexpand">True</property>
-                                        <property name="xalign">0</property>
-                                        <property name="ellipsize">end</property>
-                                        <style>
-                                          <class name="caption"/>
-                                          <class name="dim-label"/>
-                                        </style>
-                                      </object>
-                                    </child>
-                                    <child>
-                                      <object class="GtkImage" id="connection_status_icon">
-                                        <property name="icon-name">network-wired-offline-symbolic</property>
-                                        <property name="tooltip-text">no</property>
-                                      </object>
-                                    </child>
-                                  </object>
-                                </child>
                               </object>
                             </property>
                           </object>
@@ -562,8 +578,10 @@
                             <property name="sidebar-width-unit">sp</property>
                             <property name="content">
                               <object class="AdwToolbarView">
+                                <style><class name="chat-toolbar"/></style>
                                 <child type="top">
                                   <object class="AdwHeaderBar">
+                                    <style><class name="chat-header"/></style>
                                     <child type="start">
                                       <object class="GtkButton" id="navigation_back_button">
                                         <property name="icon-name">go-previous-symbolic</property>
@@ -579,6 +597,7 @@
                                             <property name="name">passive</property>
                                             <property name="child">
                                               <object class="AdwWindowTitle" id="message_title">
+                                                <style><class name="chat-title"/></style>
                                                 <property name="title" translatable="yes">Select a conversation</property>
                                               </object>
                                             </property>
@@ -822,12 +841,13 @@
                                         <property name="name">messages</property>
                                         <property name="child">
                                         <object class="GtkBox" id="message_pane">
+                                          <style><class name="chat-canvas"/></style>
                                           <property name="orientation">vertical</property>
                                           <property name="spacing">6</property>
-                                          <property name="margin-top">12</property>
-                                          <property name="margin-bottom">12</property>
-                                          <property name="margin-start">12</property>
-                                          <property name="margin-end">12</property>
+                                          <property name="margin-top">0</property>
+                                          <property name="margin-bottom">0</property>
+                                          <property name="margin-start">0</property>
+                                          <property name="margin-end">0</property>
                                           <child>
                                             <object class="GtkBox" id="message_view_box">
                                               <property name="orientation">vertical</property>
@@ -1115,10 +1135,10 @@
                               <object class="GtkOverlay">
                                 <child>
                                   <object class="AdwToolbarView">
+                                <style><class name="chat-toolbar"/></style>
                                 <child type="top">
                                   <object class="AdwHeaderBar">
-                                    <property name="show-start-title-buttons">False</property>
-                                    <property name="show-end-title-buttons">False</property>
+                                    <style><class name="chat-header"/></style>
                                     <property name="title-widget">
                                       <object class="AdwWindowTitle" id="thread_title">
                                         <property name="title" translatable="yes">Thread</property>
@@ -1134,12 +1154,13 @@
                                 </child>
                                 <property name="content">
                                   <object class="GtkBox" id="thread_pane">
+                                    <style><class name="chat-canvas"/></style>
                                     <property name="orientation">vertical</property>
                                     <property name="spacing">6</property>
-                                    <property name="margin-top">12</property>
-                                    <property name="margin-bottom">12</property>
-                                    <property name="margin-start">12</property>
-                                    <property name="margin-end">12</property>
+                                    <property name="margin-top">0</property>
+                                    <property name="margin-bottom">0</property>
+                                    <property name="margin-start">0</property>
+                                    <property name="margin-end">0</property>
                                     <child>
                                       <object class="GtkBox" id="thread_view_box">
                                         <property name="orientation">vertical</property>
