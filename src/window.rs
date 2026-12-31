@@ -2666,9 +2666,34 @@ fn notification_target_resolution(
 fn composer_typing_key(key: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> bool {
     use gtk::gdk::ModifierType as M;
     !state.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK | M::HYPER_MASK)
-        && key
-            .to_unicode()
-            .is_some_and(|c| !c.is_control() && !c.is_whitespace())
+        && (composes_text(key)
+            || key
+                .to_unicode()
+                .is_some_and(|c| !c.is_control() && !c.is_whitespace()))
+}
+
+/// Dead keys and Compose start an input-method sequence. They carry no
+/// character of their own, but the composer must receive them, or the letter
+/// that follows arrives without its accent.
+fn composes_text(key: gtk::gdk::Key) -> bool {
+    key == gtk::gdk::Key::Multi_key || key.name().is_some_and(|name| name.starts_with("dead_"))
+}
+
+/// Picks the composer that typing outside a text field goes to. Focus inside
+/// the message pane means the user is working in the main conversation, so it
+/// wins over an open thread. Anywhere else an open thread takes the text.
+fn type_to_compose_target(
+    focus_in_message_pane: bool,
+    thread_open: bool,
+    conversation_visible: bool,
+) -> Option<ComposerTarget> {
+    if conversation_visible && (focus_in_message_pane || !thread_open) {
+        Some(ComposerTarget::Message)
+    } else if thread_open {
+        Some(ComposerTarget::Thread)
+    } else {
+        None
+    }
 }
 
 fn is_focus_in_conversation_or_thread(window: &ConduitWindow) -> bool {
@@ -5953,11 +5978,15 @@ impl ConduitWindow {
             {
                 return pass;
             }
-            let target = if w.thread_pane().is_open() && w.selected_thread_target().is_some() {
-                ComposerTarget::Thread
-            } else if w.visible_channel_id().is_some() {
-                ComposerTarget::Message
-            } else {
+            let message_pane = imp.message_pane.get();
+            let focus_in_message_pane = w
+                .focus()
+                .is_some_and(|f| f == message_pane || f.is_ancestor(&message_pane));
+            let Some(target) = type_to_compose_target(
+                focus_in_message_pane,
+                w.thread_pane().is_open() && w.selected_thread_target().is_some(),
+                w.visible_channel_id().is_some(),
+            ) else {
                 return pass;
             };
             let entry = w.composer_text_view(target);

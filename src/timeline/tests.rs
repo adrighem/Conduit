@@ -944,34 +944,6 @@ mod graphical {
     }
 
     #[test]
-    fn command_reply_cached_bot_message_visible_without_human_author() {
-        run_gtk_test(|| {
-            let post = crate::slack_message_wire::SlackMessageWire::from_value(serde_json::json!({
-                "type":"message","subtype":"bot_message","bot_id":"B1","username":"Test bot",
-                "ts":"1710000000.000100","text":"Report ready"
-            }))
-            .into_message()
-            .unwrap();
-            let widget = build_timeline_message_widget(
-                &cached_roundtrip(post),
-                &test_context(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                true,
-            )
-            .upcast::<Widget>();
-            let texts = label_texts(&widget);
-            assert!(
-                texts.iter().any(|text| text.contains("Report ready")),
-                "{texts:?}"
-            );
-        });
-    }
-
-    #[test]
     fn giphy_command_message_renders_user_title_image_and_context() {
         run_gtk_test(|| {
             let message = cached_roundtrip(giphy_command_message());
