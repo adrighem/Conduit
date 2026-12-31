@@ -110,6 +110,7 @@ fn broadcast_mention_candidates() -> Vec<MentionCandidate> {
             full_name: Some((*hint).to_string()),
             username: None,
             search_aliases: Vec::new(),
+            is_bot: false,
         })
         .collect()
 }
@@ -138,6 +139,7 @@ fn user_group_mention_candidates(groups: &[SlackUserGroup]) -> Vec<MentionCandid
                 full_name,
                 username: None,
                 search_aliases: Vec::new(),
+                is_bot: false,
             }
         })
         .collect()
@@ -246,8 +248,14 @@ mod tests {
             full_name: None,
             username: None,
             search_aliases: Vec::new(),
+            is_bot: false,
+        };
+        let bot = MentionCandidate {
+            is_bot: true,
+            ..candidate("U3", "Abacus")
         };
         let candidates = [
+            bot,
             candidate("channel", "channel"),
             candidate("S1", "devs"),
             candidate("U2", "Zed"),
@@ -257,6 +265,6 @@ mod tests {
             .into_iter()
             .map(|candidate| candidate.user_id)
             .collect::<Vec<_>>();
-        assert_eq!(ids, ["U1", "U2", "S1", "channel"]);
+        assert_eq!(ids, ["U1", "U2", "S1", "channel", "U3"]);
     }
 }

@@ -95,7 +95,8 @@ impl PeoplePickerEntry {
 
 /// The entries the people picker shows for `people` and the search `query`:
 /// the people whose name matches it (case and accent insensitive, like every
-/// other filter), or a placeholder while there is nobody to list.
+/// other filter), in the order of `people`, or a placeholder while there is
+/// nobody to list.
 pub fn people_picker_list_entries(
     people: &[PeoplePickerPerson],
     discovery_complete: bool,
@@ -136,8 +137,9 @@ pub struct PeoplePickerView {
     pub shown: Rc<RefCell<Vec<PeoplePickerPerson>>>,
 }
 
-/// The `(user id, name)` rows the people picker lists, sorted by name. Each
-/// name is lowercased once for the sort, not once per comparison.
+/// The `(user id, name)` rows the people picker lists: people first, then
+/// apps (bot users), each group sorted by name. Each name is lowercased once
+/// for the sort, not once per comparison.
 pub fn people_picker_entries(
     users: &[SlackUser],
     current_user_id: Option<&str>,
@@ -145,16 +147,16 @@ pub fn people_picker_entries(
 ) -> Vec<(String, String)> {
     let mut people = users
         .iter()
-        .filter(|user| !user.deleted.unwrap_or(false) && !user.is_bot.unwrap_or(false))
+        .filter(|user| !user.deleted.unwrap_or(false))
         .filter_map(|user| {
             let id = user.id.as_ref()?.trim();
             let name = user.direct_message_name()?;
             (!id.is_empty() && Some(id) != current_user_id && !excluded_user_ids.contains(id))
-                .then(|| (id.to_string(), name))
+                .then(|| (user.is_bot.unwrap_or(false), id.to_string(), name))
         })
         .collect::<Vec<_>>();
-    people.sort_by_cached_key(|(id, name)| (name.to_lowercase(), id.clone()));
-    people
+    people.sort_by_cached_key(|(is_bot, id, name)| (*is_bot, name.to_lowercase(), id.clone()));
+    people.into_iter().map(|(_, id, name)| (id, name)).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -972,7 +974,12 @@ mod tests {
             user("U_OUT", "Already there"),
             SlackUser {
                 is_bot: Some(true),
-                ..user("U_BOT", "Robot")
+                ..user("U_BOT", "Aardvark")
+            },
+            SlackUser {
+                is_bot: Some(true),
+                deleted: Some(true),
+                ..user("U_GONE_BOT", "Retired app")
             },
             SlackUser {
                 deleted: Some(true),
@@ -986,7 +993,37 @@ mod tests {
             .into_iter()
             .map(|(id, _)| id)
             .collect::<Vec<_>>();
-        assert_eq!(ids, ["U2", "U1", "U3"]);
+        assert_eq!(ids, ["U2", "U1", "U3", "U_BOT"]);
+    }
+
+    #[test]
+    fn people_picker_search_lists_matching_people_before_matching_apps() {
+        let user = |id: &str, name: &str, is_bot: bool| SlackUser {
+            id: Some(id.to_string()),
+            real_name: Some(name.to_string()),
+            is_bot: Some(is_bot),
+            ..Default::default()
+        };
+        let users = vec![
+            user("B2", "deploy zed", true),
+            user("U2", "Zoe Deploy", false),
+            user("B1", "Deploy Bot", true),
+            user("U1", "Dee Deployer", false),
+            user("U3", "Carol", false),
+        ];
+        let people = people_picker_entries(&users, None, &HashSet::new())
+            .into_iter()
+            .map(|(id, name)| PeoplePickerPerson::new(id, name))
+            .collect::<Vec<_>>();
+
+        let ids = person_entries(&people, "deploy")
+            .into_iter()
+            .filter_map(|entry| match entry {
+                PeoplePickerEntry::Person(person) => Some(person.user_id),
+                PeoplePickerEntry::Placeholder(_) => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["U1", "U2", "B1", "B2"]);
     }
 
     #[test]
