@@ -100,6 +100,12 @@ listview.conduit-sidebar-list row:hover .sidebar-row-content.priority-chat { bac
 }
 .conduit-themed-sidebar .active-conversation label, .conduit-themed-sidebar .active-conversation image { color: white; }
 .conduit-themed-sidebar .active-conversation popover label { color: inherit; }
+/* The tab strip and the title share the same toolbar background. */
+toolbarview.chat-toolbar > .top-bar,
+toolbarview.chat-toolbar > .top-bar:backdrop {
+  background: var(--window-bg-color);
+  color: var(--window-fg-color);
+}
 .chat-header {
   color: var(--window-fg-color);
   background: var(--window-bg-color);

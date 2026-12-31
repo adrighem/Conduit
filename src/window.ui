@@ -578,6 +578,7 @@
                             <property name="sidebar-width-unit">sp</property>
                             <property name="content">
                               <object class="AdwToolbarView">
+                                <style><class name="chat-toolbar"/></style>
                                 <child type="top">
                                   <object class="AdwHeaderBar">
                                     <style><class name="chat-header"/></style>
@@ -1134,6 +1135,7 @@
                               <object class="GtkOverlay">
                                 <child>
                                   <object class="AdwToolbarView">
+                                <style><class name="chat-toolbar"/></style>
                                 <child type="top">
                                   <object class="AdwHeaderBar">
                                     <style><class name="chat-header"/></style>
