@@ -16,6 +16,270 @@ use super::reactions::{
 };
 use crate::message_markup::MessageRenderContext;
 
+// One passive controller per timeline. Reuse the overflow button so the menu
+// snapshots exactly the same target and permissions as a click on "…".
+pub(super) fn attach_message_click(
+    overlay: &gtk::Overlay,
+    bar: &Box,
+    hovered: &Rc<RefCell<Option<HoveredMessage>>>,
+    actions: &ActionSlot,
+) {
+    use gtk::{gdk, glib};
+    // Observe both presses before a selectable label can claim the sequence.
+    // Use native click timing and the same link/control exclusions as the menu.
+    let double = gtk::GestureClick::new();
+    double.set_button(gdk::BUTTON_PRIMARY);
+    double.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let active = Rc::downgrade(hovered);
+    let actions = Rc::downgrade(actions);
+    let first = RefCell::new(None::<HoveredMessage>);
+    double.connect_pressed(move |gesture, count, x, y| {
+        use gdk::ModifierType as M;
+        let previous = first.take();
+        if gesture
+            .current_event_state()
+            .intersects(M::SHIFT_MASK | M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK)
+        {
+            return;
+        }
+        let Some(root) = gesture.widget() else { return };
+        let Some(target) = root.pick(x, y, gtk::PickFlags::DEFAULT) else {
+            return;
+        };
+        let Some(message) = active.upgrade().and_then(|h| h.borrow().clone()) else {
+            return;
+        };
+        if !message_click_target(&root, &message.row, &target, x, y) {
+            return;
+        }
+        if count == 1 {
+            first.replace(Some(message));
+        } else if count == 2 && previous.is_some_and(|p| p.ts == message.ts && p.row == message.row)
+        {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            if let Some(slot) = actions.upgrade() {
+                dispatch_timeline_action(&slot, TimelineAction::OpenThread(message.ts));
+            }
+        }
+    });
+    overlay.add_controller(double);
+    let controller = gtk::EventControllerLegacy::new();
+    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let pressed = Cell::new(None::<(f64, f64)>);
+    let last_position = Cell::new((0.0, 0.0));
+    let pending = Rc::new(RefCell::new(None::<glib::SourceId>));
+    let hovered = Rc::downgrade(hovered);
+    let bar = bar.downgrade();
+    controller.connect_event(move |controller, event| {
+        use gdk::ModifierType as M;
+        let proceed = glib::Propagation::Proceed;
+        if matches!(
+            event.event_type(),
+            gdk::EventType::ButtonPress | gdk::EventType::Scroll | gdk::EventType::KeyPress
+        ) {
+            pressed.set(None);
+            if let Some(id) = pending.borrow_mut().take() {
+                id.remove();
+                let (last_x, last_y) = last_position.get();
+                if event
+                    .position()
+                    .is_some_and(|(x, y)| (x - last_x).hypot(y - last_y) <= 5.0)
+                {
+                    return proceed;
+                }
+            }
+        }
+        // A drag that returns to the starting point is still a drag.
+        if event.event_type() == gdk::EventType::MotionNotify {
+            if let (Some((sx, sy)), Some((x, y))) = (pressed.get(), event.position()) {
+                if (x - sx).hypot(y - sy) > 4.0 {
+                    pressed.set(None);
+                }
+            }
+            return proceed;
+        }
+        let Some(button) = event.downcast_ref::<gdk::ButtonEvent>() else {
+            return proceed;
+        };
+        let Some((x, y)) = event.position() else {
+            return proceed;
+        };
+        if button.button() != 1
+            || event
+                .modifier_state()
+                .intersects(M::SHIFT_MASK | M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK)
+        {
+            return proceed;
+        }
+        if event.event_type() == gdk::EventType::ButtonPress {
+            pressed.set(Some((x, y)));
+            return proceed;
+        }
+        let Some((start_x, start_y)) = pressed.take() else {
+            return proceed;
+        };
+        if event.event_type() != gdk::EventType::ButtonRelease
+            || (x - start_x).hypot(y - start_y) > 4.0
+        {
+            return proceed;
+        }
+        let Some(window) = controller
+            .widget()
+            .and_then(|w| w.root())
+            .and_downcast::<gtk::Window>()
+        else {
+            return proceed;
+        };
+        let (Some(hovered), Some(bar)) = (hovered.upgrade(), bar.upgrade()) else {
+            return proceed;
+        };
+        let Some(message) = hovered.borrow().clone() else {
+            return proceed;
+        };
+        let Some(target) = window.pick(x, y, gtk::PickFlags::DEFAULT) else {
+            return proceed;
+        };
+        if !message_click_target(window.upcast_ref(), &message.row, &target, x, y) {
+            return proceed;
+        }
+        let Some(menu) = bar.last_child().and_downcast::<gtk::MenuButton>() else {
+            return proceed;
+        };
+        // A normal click on selectable text is also a message click. Let
+        // GTK place the caret first, then check for an actual selection.
+        // Give GTK its double-click interval for thread opening. Recheck the
+        // row because scrolling can recycle the toolbar while we wait.
+        let delay = window.settings().gtk_double_click_time().max(1) as u64;
+        let menu = menu.downgrade();
+        let target = target.downgrade();
+        let pending_id = pending.clone();
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(delay), move || {
+            pending_id.borrow_mut().take();
+            let (Some(menu), Some(target)) = (menu.upgrade(), target.upgrade()) else {
+                return;
+            };
+            if !menu.is_mapped()
+                || !target.is_mapped()
+                || !hovered
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|h| h.ts == message.ts && h.row == message.row)
+                || has_selected_text(&target, &message.row)
+            {
+                return;
+            }
+            menu.popup();
+        });
+        last_position.set((x, y));
+        pending.replace(Some(id));
+        proceed
+    });
+    overlay.add_controller(controller);
+}
+
+fn has_selected_text(target: &gtk::Widget, row: &gtk::Widget) -> bool {
+    std::iter::successors(Some(target.clone()), |w| w.parent())
+        .take_while(|w| w != row)
+        .any(|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.selection_bounds().is_some())
+                || w.downcast_ref::<gtk::TextView>()
+                    .is_some_and(|v| v.buffer().has_selection())
+        })
+}
+
+#[cfg(test)]
+mod graphical {
+    use super::*;
+    use crate::timeline::tests::run_gtk_test;
+
+    #[test]
+    fn message_click_distinguishes_carets_from_selections_and_controls() {
+        run_gtk_test(|| {
+            let row = Box::new(Orientation::Vertical, 0);
+            let label = gtk::Label::new(Some("incoming message"));
+            label.set_selectable(true);
+            let view = gtk::TextView::new();
+            view.set_editable(false);
+            view.buffer().set_text("incoming message");
+            let button = Button::with_label("React");
+            row.append(&label);
+            row.append(&view);
+            row.append(&button);
+            let root = row.upcast_ref();
+            assert!(message_click_target(root, root, label.upcast_ref(), 0., 0.));
+            assert!(!message_click_target(
+                root,
+                root,
+                button.upcast_ref(),
+                0.,
+                0.
+            ));
+            label.select_region(2, 2);
+            assert!(!has_selected_text(label.upcast_ref(), root));
+            label.select_region(2, 6);
+            assert!(has_selected_text(label.upcast_ref(), root));
+            let buffer = view.buffer();
+            buffer.place_cursor(&buffer.start_iter());
+            assert!(!has_selected_text(view.upcast_ref(), root));
+            buffer.select_range(&buffer.start_iter(), &buffer.end_iter());
+            assert!(has_selected_text(view.upcast_ref(), root));
+        });
+    }
+}
+
+fn message_click_target(
+    root: &gtk::Widget,
+    row: &gtk::Widget,
+    target: &gtk::Widget,
+    x: f64,
+    y: f64,
+) -> bool {
+    let mut node = Some(target.clone());
+    while let Some(widget) = node {
+        if widget == *row {
+            return true;
+        }
+        if widget.is::<Button>()
+            || widget.is::<gtk::MenuButton>()
+            || widget.is::<gtk::Editable>()
+            || widget.has_css_class("timeline-image-container")
+            || widget.has_css_class("timeline-video-container")
+            || widget.has_css_class("file-card")
+            || widget.has_css_class("timeline-avatar")
+            || widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.current_uri().is_some())
+        {
+            return false;
+        }
+        if let Some(view) = widget.downcast_ref::<gtk::TextView>() {
+            let Some(point) =
+                root.compute_point(view, &gtk::graphene::Point::new(x as f32, y as f32))
+            else {
+                return false;
+            };
+            let (bx, by) = view.window_to_buffer_coords(
+                gtk::TextWindowType::Widget,
+                point.x() as i32,
+                point.y() as i32,
+            );
+            if view.is_editable()
+                || view.iter_at_location(bx, by).is_some_and(|iter| {
+                    iter.tags().iter().any(|tag| {
+                        tag.name()
+                            .is_some_and(|name| name.starts_with("conduit-link-"))
+                    })
+                })
+            {
+                return false;
+            }
+        }
+        node = widget.parent();
+    }
+    false
+}
+
 /// Shared hover state the quick bar buttons need to cooperate with the row.
 pub(crate) struct QuickBarState<'a> {
     pub(crate) on_action: &'a ActionSlot,

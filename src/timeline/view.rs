@@ -586,6 +586,7 @@ impl NativeTimelineView {
 
         let overlay = gtk::Overlay::new();
         overlay.add_overlay(&quick_bar);
+        attach_message_click(&overlay, &quick_bar, &hovered, &on_action);
 
         let row_pool: Rc<RefCell<TimelineRowPool>> = Rc::default();
         let highlight_ts: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
