@@ -29,6 +29,8 @@ use crate::workspace_pipeline::{
     same_message_identity, MessageMutationKind, StoreBatch, StoreChange, WorkspaceRevision,
 };
 
+mod encryption;
+
 pub(crate) const CACHE_VERSION: u32 = 1;
 const DATABASE_SCHEMA_VERSION: u32 = 3;
 const DATABASE_FILENAME: &str = "state.sqlite3";
@@ -96,6 +98,8 @@ pub(crate) enum StoreError {
     },
     #[error("workspace store hub is closed")]
     HubClosed,
+    #[error("encrypted history unavailable: check the desktop keyring and cache key")]
+    HistoryLocked,
     #[error(transparent)]
     Database(#[from] rusqlite::Error),
     #[error(transparent)]
@@ -141,7 +145,7 @@ impl StoreError {
             Self::IncompatibleSchema { .. } => StoreErrorCategory::IncompatibleSchema,
             Self::InvalidDerivedCache { .. } => StoreErrorCategory::CorruptData,
             Self::CorruptItem { .. } => StoreErrorCategory::CorruptData,
-            Self::HubClosed => StoreErrorCategory::TemporarilyUnavailable,
+            Self::HistoryLocked | Self::HubClosed => StoreErrorCategory::TemporarilyUnavailable,
             Self::Database(error) => classify_database_error(error),
             Self::Io(_) => StoreErrorCategory::LocalIo,
             Self::Json(_) => StoreErrorCategory::CorruptData,
@@ -2153,6 +2157,7 @@ fn open_database(directory: &Path) -> Result<Connection> {
 }
 
 fn open_database_once(directory: &Path) -> Result<Connection> {
+    let key = encryption::writer_key(directory)?;
     let connection = Connection::open(database_path(directory)).with_context(|| {
         format!(
             "failed to open workspace database in {}",
@@ -2161,6 +2166,9 @@ fn open_database_once(directory: &Path) -> Result<Connection> {
     })?;
     crate::debug::pipeline_counters().record_sqlite_connections(1);
     connection.busy_timeout(Duration::from_secs(2))?;
+    if let Some(key) = key {
+        encryption::unlock(&connection, key)?;
+    }
     let schema_version =
         connection.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?;
     if schema_version > DATABASE_SCHEMA_VERSION {
@@ -2230,6 +2238,9 @@ fn open_query_database(directory: &Path) -> Result<Connection> {
     )?;
     crate::debug::pipeline_counters().record_sqlite_connections(1);
     connection.busy_timeout(Duration::from_secs(2))?;
+    if let Some(key) = encryption::reader_key(directory)? {
+        encryption::unlock(&connection, key)?;
+    }
     connection.pragma_update(None, "query_only", true)?;
     Ok(connection)
 }
@@ -2256,6 +2267,9 @@ fn validate_schema_v2(connection: &Connection) -> Result<()> {
 }
 
 fn recreate_derived_cache(directory: &Path) -> Result<()> {
+    // Never discard an encrypted cache while Secret Service is unavailable.
+    // Once unlocked, corrupt data follows the same rebuild path as plaintext.
+    encryption::reader_key(directory)?;
     let database = database_path(directory);
     for path in [
         database.clone(),

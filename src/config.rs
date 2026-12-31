@@ -41,8 +41,24 @@ pub fn upload_staging_dir() -> PathBuf {
     app_cache_dir().join("upload-staging")
 }
 
+pub(crate) const ENCRYPTED_STATE: &str = "state-encrypted-v1";
+
 pub fn state_cache_dir() -> PathBuf {
-    app_cache_dir().join("state")
+    // All entry points, including D-Bus search activation, use the same
+    // persistent choice. Restart to switch. An unreadable flag fails closed.
+    static DIRECTORY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIRECTORY
+        .get_or_init(|| {
+            let marker = xdg_dir("XDG_CONFIG_HOME", ".config", "conduit-config")
+                .join(APPLICATION_ID)
+                .join("encrypt-history");
+            app_cache_dir().join(if marker.try_exists().unwrap_or(true) {
+                ENCRYPTED_STATE
+            } else {
+                "state"
+            })
+        })
+        .clone()
 }
 
 pub fn slack_client_id() -> Option<String> {

@@ -1711,11 +1711,11 @@ dependencies = [
 [[package]]
 name = "libsqlite3-sys"
 version = "0.41.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
+source = "git+https://github.com/rusqlite/rusqlite?rev=6a9db9f389d7c11d84c7116ff98d16e59753e56c#6a9db9f389d7c11d84c7116ff98d16e59753e56c"
 dependencies = [
  "cc",
  "pkg-config",
+ "sqlcipher-src",
  "sqlite-wasm-rs",
  "vcpkg",
 ]
@@ -2696,6 +2696,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqlcipher-src"
+version = "422.0.0+sqlcipher-4.22.0-sqlite-3.55.0-libtomcrypt-1.18.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bbd3cea1af3f188e6608fc3dee34d27b6b41758ffc2c1a4edea2ebbaebe2ca8"
+
+[[package]]
 name = "sqlite-wasm-rs"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2703,6 +2709,7 @@ checksum = "96a699020b511fe064f00451f05c8730f19da4d06a1c979e601737569e8ab468"
 dependencies = [
  "cc",
  "rsqlite-vfs",
+ "sqlcipher-src",
 ]
 
 [[package]]

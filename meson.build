@@ -23,6 +23,7 @@ gnome.post_install(
 
 install_data(
   'LICENSE',
+  'LICENSE-sqlcipher',
   install_dir: get_option('datadir') / 'licenses' / meson.project_name(),
 )
 
