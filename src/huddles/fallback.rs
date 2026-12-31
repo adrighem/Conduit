@@ -14,17 +14,7 @@ pub enum HuddleFallbackError {
 }
 
 pub fn external_huddle_url(huddle: &ActiveHuddle) -> Result<String, HuddleFallbackError> {
-    if !valid_slack_id(&huddle.team_id, &['T']) {
-        return Err(HuddleFallbackError::TeamId);
-    }
-    if !valid_slack_id(&huddle.channel_id, &['C', 'G', 'D']) {
-        return Err(HuddleFallbackError::ChannelId);
-    }
-
-    let canonical = format!(
-        "{SLACK_HUDDLE_ORIGIN}/huddle/{}/{}",
-        huddle.team_id, huddle.channel_id
-    );
+    let canonical = conversation_huddle_url(&huddle.team_id, &huddle.channel_id)?;
     if huddle.huddle_link.as_deref().is_some_and(|supplied| {
         !valid_supplied_link(supplied, &huddle.team_id, &huddle.channel_id, &canonical)
     }) {
@@ -32,6 +22,16 @@ pub fn external_huddle_url(huddle: &ActiveHuddle) -> Result<String, HuddleFallba
     }
 
     Ok(canonical)
+}
+
+pub fn conversation_huddle_url(team: &str, channel: &str) -> Result<String, HuddleFallbackError> {
+    if !valid_slack_id(team, &['T']) {
+        return Err(HuddleFallbackError::TeamId);
+    }
+    if !valid_slack_id(channel, &['C', 'G', 'D']) {
+        return Err(HuddleFallbackError::ChannelId);
+    }
+    Ok(format!("{SLACK_HUDDLE_ORIGIN}/huddle/{team}/{channel}"))
 }
 
 fn valid_slack_id(value: &str, prefixes: &[char]) -> bool {

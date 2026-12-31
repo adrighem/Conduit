@@ -620,6 +620,13 @@
                                       </object>
                                     </property>
                                     <child type="end">
+                                      <object class="GtkButton" id="start_huddle_button">
+                                        <style><class name="huddle-launch"/></style>
+                                        <property name="icon-name">audio-headphones-symbolic</property>
+                                        <property name="tooltip-text" translatable="yes">Start or join a huddle in Slack</property>
+                                      </object>
+                                    </child>
+                                    <child type="end">
                                       <object class="GtkToggleButton" id="message_search_button">
                                         <property name="icon-name">system-search-symbolic</property>
                                         <property name="tooltip-text" translatable="yes">Search Workspace Messages</property>

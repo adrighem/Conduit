@@ -475,6 +475,8 @@ mod imp {
         #[template_child]
         pub message_search_entry: TemplateChild<gtk::SearchEntry>,
         #[template_child]
+        pub start_huddle_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub message_search_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub search_type_dropdown: TemplateChild<gtk::DropDown>,
@@ -569,6 +571,7 @@ mod imp {
         pub(super) conversation_picker_refresh: Cell<PickerRefreshGate>,
         pub(super) people_picker_refresh: Cell<PickerRefreshGate>,
         pub(super) people_picker_view: RefCell<Option<PeoplePickerView>>,
+        pub(super) voice_cancel: RefCell<Option<(ComposerTarget, gtk::Button)>>,
         pub(super) completion_indexes: RefCell<CompletionIndexes>,
         pub(super) collapsed_sidebar_sections: RefCell<HashSet<SidebarSectionKind>>,
         pub(super) pending_last_conversation: RefCell<Option<LastConversation>>,
@@ -5111,6 +5114,12 @@ impl ConduitWindow {
             let Some(window) = weak_window.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            if key == gtk::gdk::Key::Escape {
+                if let Some((_, cancel)) = window.imp().voice_cancel.borrow().as_ref() {
+                    cancel.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+            }
             if message_edit_key_action(key, state, false, window.message_edit_is_active())
                 == MessageEditKeyAction::Cancel
             {
@@ -5149,6 +5158,7 @@ impl ConduitWindow {
             }
         });
         self.add_controller(edit_cancel_controller);
+        self.setup_voice_actions();
         self.connect_close_request(|window| {
             if window.message_edit_submission_pending() {
                 window.set_status(&gettext("Wait for the edited message to finish saving."));
@@ -6673,7 +6683,16 @@ impl ConduitWindow {
             label.set_tooltip_text(Some(name));
             label.set_xalign(0.0);
             label.set_hexpand(true);
-            row.append(&label);
+            if attachment.remove_after_upload
+                && name.starts_with("voice-")
+                && name.ends_with(".mp3")
+                && attachment.path.parent() == Some(config::upload_staging_dir().as_path())
+            {
+                row.remove(&preview);
+                row.append(&voice::preview_button(&attachment.path));
+            } else {
+                row.append(&label);
+            }
 
             let remove = gtk::Button::from_icon_name("window-close-symbolic");
             remove.add_css_class("flat");
@@ -9682,6 +9701,16 @@ impl ConduitWindow {
     }
 
     fn submit_composer(&self, target: ComposerTarget) {
+        if self
+            .imp()
+            .voice_cancel
+            .borrow()
+            .as_ref()
+            .is_some_and(|(active, _)| *active == target)
+        {
+            self.set_status(&gettext("Finish or discard the recording before sending."));
+            return;
+        }
         if self.message_edit_target() == Some(target) {
             self.submit_message_edit();
             return;
@@ -13589,6 +13618,8 @@ impl ConduitWindow {
         let tooltip = label
             .as_deref()
             .map(|label| message_title_profile_tooltip(label, status_description.as_deref()));
+        imp.start_huddle_button
+            .set_visible(self.visible_channel_id().is_some());
         imp.message_title_button
             .set_tooltip_text(tooltip.as_deref());
         imp.message_title_button
@@ -16160,6 +16191,7 @@ fn load_application_settings() -> gio::Settings {
 mod canvas_tabs;
 mod media_popout;
 mod media_save;
+mod voice;
 
 #[cfg(test)]
 mod tests;
