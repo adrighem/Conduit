@@ -324,14 +324,17 @@ named `encrypt-history` in the application's configuration directory.
 | Native | `$XDG_CONFIG_HOME/eu.vanadrighem.conduit/` (usually `~/.config/eu.vanadrighem.conduit/`) |
 | Flatpak | `~/.var/app/eu.vanadrighem.conduit/config/eu.vanadrighem.conduit/` |
 
-Restart this build online to populate a **new** cache in
+Restart Conduit online to populate a **new** cache in
 `state-encrypted-v1/`. The original `state/` remains in plaintext.
 Removing the marker and restarting resumes the original cache. Avoid
-switching between builds while offline. The two caches are independent.
+adding or removing the marker while offline. The two caches are independent.
 
 The first writer saves a random key in Secret Service. Keep the keyring
 available and backed up. Losing that entry makes the encrypted history
 unreadable. If the key is unavailable, restore keyring access and restart.
+If the entry is gone for good (a keyring reset, a new machine), quit
+Conduit and delete `state-encrypted-v1/` below Conduit's XDG cache
+directory. The next start saves a new key and refills the cache from Slack.
 Shell search only sees encrypted history after the app unlocks it.
 After a dismissed unlock, restart Conduit to try again. Once the key is
 available, an unreadable or corrupt cache is rebuilt from Slack, including
@@ -518,6 +521,9 @@ Conduit is licensed under the
 [GNU General Public License v3.0 or later](https://github.com/adrighem/Conduit/blob/main/LICENSE).
 
 ### SQLCipher notice
+
+Packages install this notice as `LICENSE-sqlcipher` next to Conduit's own
+license.
 
 ```text
 Copyright (c) 2025, ZETETIC LLC

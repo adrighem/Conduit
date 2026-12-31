@@ -53,6 +53,7 @@ CARGO_NET_OFFLINE=true %meson_test --no-suite rust-lint
 %files
 %doc %{_docdir}/%{name}/README.md
 %license %{_datadir}/licenses/%{name}/LICENSE
+%license %{_datadir}/licenses/%{name}/LICENSE-sqlcipher
 %{_bindir}/conduit
 %{_datadir}/applications/eu.vanadrighem.conduit.desktop
 %{_datadir}/conduit/conduit.gresource
