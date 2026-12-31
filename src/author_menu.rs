@@ -4,7 +4,6 @@
 //! builder wraps the already-built avatar and name in a flat `MenuButton`,
 //! which gives pointer cursor, keyboard activation and popover anchoring.
 
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -36,21 +35,18 @@ impl AuthorMenuAccess {
     }
 }
 
-/// Decides the menu entries for the person heading a message.
+/// Decides the menu entries for the user heading a message.
 ///
-/// Bots and app identities (no human user id) get no menu at all. The signed
-/// in user can open their own profile but not start a DM with themselves.
+/// Bot users get the same menu as people. App identities (no user id) get no
+/// menu at all. The signed in user can open their own profile but not start a
+/// DM with themselves.
 pub(crate) fn author_menu_access(
     user_id: Option<&str>,
     current_user_id: Option<&str>,
-    bot_user_ids: &HashSet<String>,
 ) -> AuthorMenuAccess {
     let Some(user_id) = user_id.map(str::trim).filter(|id| !id.is_empty()) else {
         return AuthorMenuAccess::NONE;
     };
-    if bot_user_ids.contains(user_id) {
-        return AuthorMenuAccess::NONE;
-    }
     AuthorMenuAccess {
         message: current_user_id != Some(user_id),
         profile: true,
@@ -131,7 +127,6 @@ pub(crate) fn user_mention_popover(
         parent,
         user_id,
         context.current_user_id.as_deref(),
-        &context.bot_user_ids,
         on_action,
         pointing_to,
     )
@@ -141,11 +136,10 @@ pub(crate) fn user_mention_popover_for(
     parent: &impl IsA<gtk::Widget>,
     user_id: &str,
     current_user_id: Option<&str>,
-    bot_user_ids: &HashSet<String>,
     on_action: Rc<dyn Fn(TimelineAction)>,
     pointing_to: Option<gtk::gdk::Rectangle>,
 ) -> Option<gtk::PopoverMenu> {
-    let access = author_menu_access(Some(user_id), current_user_id, bot_user_ids);
+    let access = author_menu_access(Some(user_id), current_user_id);
     if !access.any() {
         return None;
     }
@@ -244,18 +238,12 @@ pub(crate) fn show_user_mention_popover(
     parent: &impl IsA<gtk::Widget>,
     user_id: &str,
     current_user_id: Option<&str>,
-    bot_user_ids: &HashSet<String>,
     on_action: Rc<dyn Fn(TimelineAction)>,
     pointing_to: Option<gtk::gdk::Rectangle>,
 ) {
-    if let Some(popover) = user_mention_popover_for(
-        parent,
-        user_id,
-        current_user_id,
-        bot_user_ids,
-        on_action,
-        pointing_to,
-    ) {
+    if let Some(popover) =
+        user_mention_popover_for(parent, user_id, current_user_id, on_action, pointing_to)
+    {
         popover.popup();
     }
 }
@@ -274,13 +262,9 @@ pub(crate) fn show_channel_mention_popover(
 mod tests {
     use super::*;
 
-    fn bots() -> HashSet<String> {
-        HashSet::from(["UBOT".to_string()])
-    }
-
     #[test]
     fn normal_user_gets_message_and_profile() {
-        let access = author_menu_access(Some("U1"), Some("U2"), &bots());
+        let access = author_menu_access(Some("U1"), Some("U2"));
         assert_eq!(
             access,
             AuthorMenuAccess {
@@ -292,7 +276,7 @@ mod tests {
 
     #[test]
     fn self_cannot_message_but_can_view_profile() {
-        let access = author_menu_access(Some("U2"), Some("U2"), &bots());
+        let access = author_menu_access(Some("U2"), Some("U2"));
         assert_eq!(
             access,
             AuthorMenuAccess {
@@ -303,25 +287,39 @@ mod tests {
     }
 
     #[test]
-    fn bots_and_identity_less_authors_get_no_menu() {
+    fn bot_user_gets_message_and_profile() {
+        let access = author_menu_access(Some("UBOT"), Some("U2"));
         assert_eq!(
-            author_menu_access(Some("UBOT"), Some("U2"), &bots()),
-            AuthorMenuAccess::NONE
+            access,
+            AuthorMenuAccess {
+                message: true,
+                profile: true
+            }
         );
+    }
+
+    #[test]
+    fn current_bot_user_cannot_message_but_can_view_profile() {
+        let access = author_menu_access(Some("UBOT"), Some("UBOT"));
         assert_eq!(
-            author_menu_access(None, Some("U2"), &bots()),
-            AuthorMenuAccess::NONE
+            access,
+            AuthorMenuAccess {
+                message: false,
+                profile: true
+            }
         );
-        assert_eq!(
-            author_menu_access(Some("  "), None, &bots()),
-            AuthorMenuAccess::NONE
-        );
+    }
+
+    #[test]
+    fn identity_less_authors_get_no_menu() {
+        assert_eq!(author_menu_access(None, Some("U2")), AuthorMenuAccess::NONE);
+        assert_eq!(author_menu_access(Some("  "), None), AuthorMenuAccess::NONE);
         assert!(!AuthorMenuAccess::NONE.any());
     }
 
     #[test]
     fn unknown_self_still_allows_message() {
-        let access = author_menu_access(Some("U1"), None, &bots());
+        let access = author_menu_access(Some("U1"), None);
         assert!(access.message && access.profile);
     }
 

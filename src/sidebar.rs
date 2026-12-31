@@ -1327,8 +1327,10 @@ pub fn conversation_picker_sections_with_statuses(
             action: ConversationPickerAction::JoinChannel,
         })
         .collect::<Vec<_>>();
-    sort_picker_items(&mut channels, Some(&search_query), None);
+    sort_picker_items(&mut channels, Some(&search_query), None, &HashSet::new());
 
+    // Ids of the offered apps, which rank below people of equal match quality.
+    let mut bot_ids = HashSet::new();
     let mut people = discovered_users
         .iter()
         .filter_map(|user| {
@@ -1337,7 +1339,6 @@ pub fn conversation_picker_sections_with_statuses(
                 || Some(id) == current_user_id
                 || direct_message_users.contains(id)
                 || user.deleted.unwrap_or(false)
-                || user.is_bot.unwrap_or(false)
             {
                 return None;
             }
@@ -1364,15 +1365,17 @@ pub fn conversation_picker_sections_with_statuses(
                 latest_ts: None,
                 has_draft: false,
             };
-            row.match_score(&search_query)
-                .is_some()
-                .then_some(ConversationPickerItem {
-                    row,
-                    action: ConversationPickerAction::OpenDirectMessage,
-                })
+            row.match_score(&search_query)?;
+            if user.is_bot.unwrap_or(false) {
+                bot_ids.insert(id);
+            }
+            Some(ConversationPickerItem {
+                row,
+                action: ConversationPickerAction::OpenDirectMessage,
+            })
         })
         .collect::<Vec<_>>();
-    sort_picker_items(&mut people, Some(&search_query), None);
+    sort_picker_items(&mut people, Some(&search_query), None, &bot_ids);
 
     let mut search_results = conversations
         .into_iter()
@@ -1383,6 +1386,7 @@ pub fn conversation_picker_sections_with_statuses(
         &mut search_results,
         Some(&search_query),
         Some(&participant_coverage),
+        &bot_ids,
     );
     ConversationPickerSections {
         search_results: Some(search_results),
@@ -1390,17 +1394,33 @@ pub fn conversation_picker_sections_with_statuses(
     }
 }
 
+/// Sorts by match band, then non-bots before the apps in `bot_ids`, then
+/// [`compare_ranking`] and title.
 fn sort_picker_items(
     items: &mut Vec<ConversationPickerItem>,
     query: Option<&SearchQuery>,
     participant_coverage: Option<&HashMap<String, ParticipantCoverage>>,
+    bot_ids: &HashSet<&str>,
 ) {
-    sort_by_relevance_then_title(
+    let query = query.filter(|query| !query.is_empty());
+    sort_by_band_then_title(
         items,
         |item| &item.row,
-        query,
+        |item| {
+            (
+                match_band(&item.row, query),
+                !bot_ids.contains(item.row.id.as_str()),
+            )
+        },
         |left, right| compare_ranking(left, right, participant_coverage),
     );
+}
+
+/// Match quality of a row, 0 without a query.
+fn match_band(row: &SidebarRowModel, query: Option<&SearchQuery>) -> u8 {
+    query
+        .and_then(|query| row.match_score(query))
+        .map_or(0, MatchScore::band)
 }
 
 /// Sorts by match band, then `rank`, then title. The band and the title key
@@ -1414,23 +1434,15 @@ fn sort_by_relevance_then_title<T>(
     rank: impl Fn(&SidebarRowModel, &SidebarRowModel) -> std::cmp::Ordering,
 ) {
     let query = query.filter(|query| !query.is_empty());
-    sort_by_band_then_title(
-        items,
-        &row,
-        |item| {
-            query
-                .and_then(|query| row(item).match_score(query))
-                .map_or(0, MatchScore::band)
-        },
-        rank,
-    );
+    sort_by_band_then_title(items, &row, |item| match_band(row(item), query), rank);
 }
 
-/// [`sort_by_relevance_then_title`] with the band supplied by the caller.
-fn sort_by_band_then_title<T>(
+/// [`sort_by_relevance_then_title`] with the band supplied by the caller,
+/// highest first.
+fn sort_by_band_then_title<T, B: Ord>(
     items: &mut Vec<T>,
     row: impl Fn(&T) -> &SidebarRowModel,
-    band: impl Fn(&T) -> u8,
+    band: impl Fn(&T) -> B,
     rank: impl Fn(&SidebarRowModel, &SidebarRowModel) -> std::cmp::Ordering,
 ) {
     let mut keyed = std::mem::take(items)
@@ -3935,6 +3947,88 @@ mod tests {
         .search_results
         .expect("search should produce flat results");
         assert!(self_results.is_empty());
+    }
+
+    fn picker_user(id: &str, name: &str, is_bot: bool) -> SlackUser {
+        SlackUser {
+            id: Some(id.to_string()),
+            real_name: Some(name.to_string()),
+            is_bot: Some(is_bot),
+            ..Default::default()
+        }
+    }
+
+    fn picker_result_ids(users: &[SlackUser], query: &str) -> Vec<String> {
+        conversation_picker_sections(
+            &[],
+            &[channel("C1", "deployments")],
+            users,
+            &HashMap::new(),
+            None,
+            query,
+        )
+        .search_results
+        .expect("expected flat search results")
+        .into_iter()
+        .map(|item| item.row.id)
+        .collect()
+    }
+
+    #[test]
+    fn conversation_picker_offers_active_bots_but_not_deleted_ones() {
+        let mut removed = picker_user("U_REMOVED", "Deploy Old", true);
+        removed.deleted = Some(true);
+        let users = [picker_user("U_BOT", "Deploy Bot", true), removed];
+
+        let sections = conversation_picker_sections(&[], &[], &users, &HashMap::new(), None, "");
+        let results = sections
+            .search_results
+            .expect("expected flat search results");
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].row.id, "U_BOT");
+        assert_eq!(
+            results[0].action,
+            ConversationPickerAction::OpenDirectMessage
+        );
+    }
+
+    #[test]
+    fn conversation_picker_ranks_a_person_above_an_equally_matching_bot() {
+        let users = [
+            picker_user("U_BOT", "Deploy Abe", true),
+            picker_user("U_PERSON", "Deploy Zed", false),
+        ];
+
+        assert_eq!(
+            picker_result_ids(&users, "deploy"),
+            vec!["U_PERSON", "U_BOT", "C1"]
+        );
+    }
+
+    #[test]
+    fn conversation_picker_keeps_a_better_matching_bot_above_a_person() {
+        let users = [
+            picker_user("U_BOT", "Deploy", true),
+            picker_user("U_PERSON", "Ann Deployer", false),
+        ];
+
+        assert_eq!(picker_result_ids(&users, "deploy")[0], "U_BOT");
+    }
+
+    #[test]
+    fn conversation_picker_lists_people_before_bots_without_a_query() {
+        let users = [
+            picker_user("U_BOT_A", "Abe Bot", true),
+            picker_user("U_PERSON_Z", "Zed", false),
+            picker_user("U_BOT_B", "Bea Bot", true),
+            picker_user("U_PERSON_Y", "Yan", false),
+        ];
+
+        assert_eq!(
+            picker_result_ids(&users, ""),
+            vec!["C1", "U_PERSON_Y", "U_PERSON_Z", "U_BOT_A", "U_BOT_B"]
+        );
     }
 
     #[test]

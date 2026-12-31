@@ -10113,8 +10113,7 @@ impl ConduitWindow {
         let avatar_path = avatar_url.and_then(|url| {
             crate::timeline_message_widget::resolve_cached_asset_path(&url, &context)
         });
-        let can_message = !user.is_bot.unwrap_or(false)
-            && imp.current_user_id.borrow().as_deref() != Some(user_id);
+        let can_message = imp.current_user_id.borrow().as_deref() != Some(user_id);
         Some(crate::profile_dialog::ProfileInput {
             user,
             avatar_path,

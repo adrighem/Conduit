@@ -861,7 +861,6 @@ pub(crate) fn build_timeline_message_widget_with_root(
         let menu_access = crate::author_menu::author_menu_access(
             author_user_id,
             context.current_user_id.as_deref(),
-            &context.bot_user_ids,
         );
         avatar_widget.set_valign(gtk::Align::Start);
         match (on_author_action, author_user_id) {
