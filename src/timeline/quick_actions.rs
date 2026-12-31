@@ -173,20 +173,16 @@ fn build_quick_bar(
     )));
     add_btn.add_css_class("flat");
     add_btn.add_css_class("circular");
+    add_btn.add_css_class("quick-add-reaction");
     add_btn.set_tooltip_text(Some("Add reaction..."));
-    {
+    let pick_reaction = {
         let custom_emojis = context.custom_emojis.clone();
-        let target = target.clone();
         let on_action = on_action.clone();
-        let weak_add_btn = add_btn.downgrade();
-        add_btn.connect_clicked(move |_| {
-            let Some(btn) = weak_add_btn.upgrade() else {
-                return;
-            };
+        let anchor = add_btn.downgrade();
+        move |ts: String| {
+            let Some(btn) = anchor.upgrade() else { return };
             let on_action = on_action.clone();
-            // The picker outlives the hover: react to the message it opened for.
-            let ts = target.borrow().clone();
-            let picker = crate::emoji_picker_window::EmojiPickerWindow::new(
+            crate::emoji_picker_window::EmojiPickerWindow::new(
                 &btn,
                 &custom_emojis,
                 move |selected_name| {
@@ -202,9 +198,14 @@ fn build_quick_bar(
                         );
                     }
                 },
-            );
-            picker.present();
-        });
+            )
+            .present();
+        }
+    };
+    {
+        let pick = pick_reaction.clone();
+        let target = target.clone();
+        add_btn.connect_clicked(move |_| pick(target.borrow().clone()));
     }
     quick_bar.append(&add_btn);
 
@@ -257,125 +258,60 @@ fn build_quick_bar(
     // retarget its actions.
     let menu_target = Rc::new(RefCell::new(String::new()));
 
-    let copy_link_btn = Button::with_label("Copy link");
-    copy_link_btn.set_focus_on_click(false);
-    copy_link_btn.add_css_class("flat");
-    {
+    // Snapshot the timestamp before closing. Closing can move focus and
+    // retarget the reusable hover bar before the action runs.
+    let menu_button = |label: &str, run: std::boxed::Box<dyn Fn(String)>| {
+        let button = Button::with_label(label);
+        button.add_css_class("flat");
+        button.set_focus_on_click(false);
         let target = menu_target.clone();
-        let on_action = on_action.clone();
-        let popover_weak = popover.downgrade();
-        copy_link_btn.connect_clicked(move |_| {
-            dispatch_timeline_action(
-                &on_action,
-                TimelineAction::CopyMessageLink(target.borrow().clone()),
-            );
-            if let Some(p) = popover_weak.upgrade() {
+        let weak = popover.downgrade();
+        button.connect_clicked(move |_| {
+            let ts = target.borrow().clone();
+            if let Some(p) = weak.upgrade() {
                 p.popdown();
             }
+            run(ts);
         });
-    }
-    popover_box.append(&copy_link_btn);
-
-    let copy_text_btn = Button::with_label("Copy message");
-    copy_text_btn.set_focus_on_click(false);
-    copy_text_btn.add_css_class("flat");
-    {
-        let target = menu_target.clone();
-        let on_action = on_action.clone();
-        let popover_weak = popover.downgrade();
-        copy_text_btn.connect_clicked(move |_| {
-            dispatch_timeline_action(
-                &on_action,
-                TimelineAction::CopyMessageText(target.borrow().clone()),
-            );
-            if let Some(p) = popover_weak.upgrade() {
-                p.popdown();
-            }
-        });
-    }
-    popover_box.append(&copy_text_btn);
-
-    let copy_details_btn = Button::with_label("Copy with details");
-    copy_details_btn.set_focus_on_click(false);
-    copy_details_btn.add_css_class("flat");
-    {
-        let target = menu_target.clone();
-        let on_action = on_action.clone();
-        let popover_weak = popover.downgrade();
-        copy_details_btn.connect_clicked(move |_| {
-            dispatch_timeline_action(
-                &on_action,
-                TimelineAction::CopyMessageWithMetadata(target.borrow().clone()),
-            );
-            if let Some(p) = popover_weak.upgrade() {
-                p.popdown();
-            }
-        });
-    }
-    popover_box.append(&copy_details_btn);
-
-    if can_mark_unread {
-        let unread_btn = Button::with_label("Mark unread");
-        unread_btn.set_focus_on_click(false);
-        unread_btn.add_css_class("flat");
-        {
-            let target = menu_target.clone();
-            let on_action = on_action.clone();
-            let popover_weak = popover.downgrade();
-            unread_btn.connect_clicked(move |_| {
-                dispatch_timeline_action(
-                    &on_action,
-                    TimelineAction::MarkUnread(target.borrow().clone()),
-                );
-                if let Some(p) = popover_weak.upgrade() {
-                    p.popdown();
-                }
-            });
-        }
-        popover_box.append(&unread_btn);
-    }
-
-    let edit_btn = Button::with_label(&gettext("Edit message"));
-    edit_btn.set_focus_on_click(false);
-    edit_btn.add_css_class("flat");
+        popover_box.append(&button);
+        button
+    };
+    let action_button = |label: &str, make: fn(String) -> TimelineAction| {
+        let slot = on_action.clone();
+        menu_button(
+            label,
+            std::boxed::Box::new(move |ts| {
+                dispatch_timeline_action(&slot, make(ts));
+            }),
+        )
+    };
+    let edit_btn = action_button(&gettext("Edit message"), TimelineAction::EditMessage);
     edit_btn.set_visible(own.get().can_edit);
-    {
-        let target = menu_target.clone();
-        let on_action = on_action.clone();
-        let popover_weak = popover.downgrade();
-        edit_btn.connect_clicked(move |_| {
-            // Closed first: editing moves the focus to the composer.
-            if let Some(p) = popover_weak.upgrade() {
-                p.popdown();
-            }
-            dispatch_timeline_action(
-                &on_action,
-                TimelineAction::EditMessage(target.borrow().clone()),
-            );
-        });
+    action_button(&gettext("Reply in thread"), TimelineAction::OpenThread);
+    action_button(&gettext("Quote in composer"), TimelineAction::QuoteMessage);
+    menu_button(
+        &gettext("Add reaction…"),
+        std::boxed::Box::new(pick_reaction),
+    );
+    action_button(&gettext("Forward message…"), TimelineAction::ForwardMessage);
+    popover_box.append(&gtk::Separator::new(Orientation::Horizontal));
+    action_button(&gettext("Copy link"), TimelineAction::CopyMessageLink);
+    action_button(&gettext("Copy message"), TimelineAction::CopyMessageText);
+    action_button(
+        &gettext("Copy with details"),
+        TimelineAction::CopyMessageWithMetadata,
+    );
+    popover_box.append(&gtk::Separator::new(Orientation::Horizontal));
+    if can_mark_unread {
+        action_button(&gettext("Mark unread"), TimelineAction::MarkUnread);
     }
-    popover_box.append(&edit_btn);
-
-    let delete_btn = Button::with_label(&gettext("Delete message…"));
-    delete_btn.set_focus_on_click(false);
-    delete_btn.add_css_class("flat");
+    action_button(
+        &gettext("Open in Slack"),
+        TimelineAction::OpenMessageInSlack,
+    );
+    let delete_btn = action_button(&gettext("Delete message…"), TimelineAction::DeleteMessage);
     delete_btn.add_css_class("error");
     delete_btn.set_visible(own.get().can_delete);
-    {
-        let target = menu_target.clone();
-        let on_action = on_action.clone();
-        let popover_weak = popover.downgrade();
-        delete_btn.connect_clicked(move |_| {
-            dispatch_timeline_action(
-                &on_action,
-                TimelineAction::DeleteMessage(target.borrow().clone()),
-            );
-            if let Some(p) = popover_weak.upgrade() {
-                p.popdown();
-            }
-        });
-    }
-    popover_box.append(&delete_btn);
 
     popover.set_child(Some(&popover_box));
     *current_popover.borrow_mut() = Some(popover.clone());

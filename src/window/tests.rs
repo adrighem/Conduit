@@ -4530,6 +4530,38 @@ pub(super) mod graphical {
     }
 
     #[test]
+    fn menu_quote_appends_formatted_text_preserving_the_draft() {
+        run_gtk_test(|| {
+            let window = crate::window::media_popout::tests::graphical::test_window();
+            let message = SlackMessage {
+                ts: "1.0".into(),
+                user: Some("UOTHER".into()),
+                text: Some("hello 🐋\nsecond".into()),
+                ..Default::default()
+            };
+            window.imp().workspace.view.borrow_mut().apply_history(
+                "C1",
+                vec![message],
+                false,
+                None,
+                false,
+                false,
+            );
+            let target = ComposerTarget::Message;
+            window.set_composer_canonical_text(target, "my draft");
+            window.quote_message(target, "1.0");
+            let draft = window.composer_rich_draft(target);
+            assert_eq!(draft.text, "my draft\nhello 🐋\nsecond\n");
+            assert_eq!(draft.blocks.len(), 2);
+            assert!(draft
+                .blocks
+                .iter()
+                .all(|block| block.kind == ComposerBlockKind::Quote));
+            window.destroy();
+        });
+    }
+
+    #[test]
     fn menu_edit_loads_an_older_message_and_never_replaces_a_draft() {
         run_gtk_test(|| {
             let window = crate::window::media_popout::tests::graphical::test_window();

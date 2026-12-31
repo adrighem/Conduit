@@ -3177,6 +3177,10 @@ mod graphical {
                 let requested = requested.clone();
                 *on_action.borrow_mut() = Some(Rc::new(move |action| {
                     let request = match action {
+                        TimelineAction::OpenThread(ts) => format!("reply {ts}"),
+                        TimelineAction::QuoteMessage(ts) => format!("quote {ts}"),
+                        TimelineAction::ForwardMessage(ts) => format!("forward {ts}"),
+                        TimelineAction::OpenMessageInSlack(ts) => format!("slack {ts}"),
                         TimelineAction::EditMessage(ts) => format!("edit {ts}"),
                         TimelineAction::DeleteMessage(ts) => format!("delete {ts}"),
                         _ => return,
@@ -3192,11 +3196,24 @@ mod graphical {
                 can_edit,
                 can_delete,
             };
+            let mut post = crate::models::SlackMessage {
+                user: Some("U1".into()),
+                ts: "1.000002".into(),
+                app_id: Some("A1".into()),
+                bot_id: Some("B1".into()),
+                client_msg_id: Some("test-client-post".into()),
+                text: Some("/demo".into()),
+                ..Default::default()
+            };
+            post.refresh_canonical_content();
+            let actions = |id| crate::timeline::actions::OwnMessageActions::of(&post, Some(id));
+            assert_eq!(actions("U1"), own(true, true));
+            assert_eq!(actions("U2"), own(false, false));
             for (ts, own) in [
                 ("1.000001", own(false, false)),
-                ("1.000002", own(true, true)),
+                ("1.000002", actions("U1")),
                 ("1.000003", own(false, true)),
-                ("1.000004", own(false, false)),
+                ("1.000004", actions("U2")),
             ] {
                 show_quick_bar_for(
                     &quick_bar,
@@ -3223,6 +3240,24 @@ mod graphical {
                     .into_iter()
                     .filter_map(|w| w.ok()?.downcast::<Button>().ok())
                     .collect::<Vec<_>>();
+                if ts == "1.000001" {
+                    for label in [
+                        "Reply in thread",
+                        "Quote in composer",
+                        "Forward message…",
+                        "Open in Slack",
+                    ] {
+                        menu.popup();
+                        buttons
+                            .iter()
+                            .find(|b| b.label().as_deref() == Some(label))
+                            .unwrap()
+                            .emit_clicked();
+                        pump_until(500, || !menu.is_visible());
+                        assert!(!menu.is_visible());
+                    }
+                    menu.popup();
+                }
                 for (label, offered) in [
                     ("Edit message", own.can_edit),
                     ("Delete message…", own.can_delete),
@@ -3241,7 +3276,15 @@ mod graphical {
             }
             assert_eq!(
                 *requested.borrow(),
-                ["edit 1.000002", "delete 1.000002", "delete 1.000003"]
+                [
+                    "reply 1.000001",
+                    "quote 1.000001",
+                    "forward 1.000001",
+                    "slack 1.000001",
+                    "edit 1.000002",
+                    "delete 1.000002",
+                    "delete 1.000003"
+                ]
             );
             assert_eq!(QUICK_BAR_BUILDS.with(Cell::get) - before, 1);
             window.destroy();
