@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist gettext-domain="conduit">
 	<schema id="eu.vanadrighem.conduit" path="/eu/vanadrighem/conduit/">
+		<key name="local-ai-model" type="s">
+			<default>''</default>
+			<summary>AI model name</summary>
+		</key>
+		<key name="local-ai-base" type="s">
+			<default>'http://127.0.0.1:11434/v1'</default>
+			<summary>OpenAI-compatible base URL</summary>
+		</key>
 		<key name="message-drafts" type="a{ss}">
 			<default>{}</default>
 			<summary>Saved message drafts</summary>

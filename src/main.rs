@@ -46,6 +46,7 @@ mod huddles;
 mod image_header;
 mod image_metadata;
 mod image_proxy;
+mod local_ai;
 mod message_handoff;
 mod message_markup;
 mod message_timestamp;

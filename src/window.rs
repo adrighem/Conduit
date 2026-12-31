@@ -543,6 +543,8 @@ mod imp {
         #[template_child]
         pub thread_send_button: TemplateChild<gtk::Button>,
         #[template_child]
+        pub summarize_thread_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub close_thread_button: TemplateChild<gtk::Button>,
 
         pub runtime: RefCell<Option<AppRuntime>>,
@@ -5182,6 +5184,13 @@ impl ConduitWindow {
         });
         self.connect_widget(&imp.thread_send_button.get(), |window| {
             window.post_thread_reply()
+        });
+        self.connect_widget(&imp.summarize_thread_button.get(), |window| {
+            let imp = window.imp();
+            if let Some(settings) = imp.settings.borrow().as_ref() {
+                let messages = imp.workspace.view.borrow().current_thread_messages_shared();
+                crate::local_ai::present(window, settings, &messages);
+            }
         });
         self.connect_widget(&imp.close_thread_button.get(), |window| {
             window.close_thread()
