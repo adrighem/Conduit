@@ -3947,45 +3947,48 @@ impl ConduitWindow {
         });
         imp.thread_resize_handle.add_controller(keys);
 
-        let workspace_breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            700.0,
-            adw::LengthUnit::Sp,
-        ));
-        workspace_breakpoint.add_setter(
-            &imp.workspace_split.get(),
-            "collapsed",
-            Some(&true.to_value()),
-        );
-        self.add_breakpoint(workspace_breakpoint);
-
-        let thread_breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            900.0,
-            adw::LengthUnit::Sp,
-        ));
-        thread_breakpoint.add_setter(&imp.thread_split.get(), "collapsed", Some(&true.to_value()));
-        thread_breakpoint.add_setter(
-            &imp.thread_split.get(),
-            "pin-sidebar",
-            Some(&false.to_value()),
-        );
-        thread_breakpoint.add_setter(
-            &imp.thread_split.get(),
-            "sidebar-width-fraction",
-            Some(&1.0_f64.to_value()),
-        );
-        thread_breakpoint.add_setter(
-            &imp.thread_split.get(),
-            "max-sidebar-width",
-            Some(&1000.0_f64.to_value()),
-        );
-        thread_breakpoint.add_setter(
-            &imp.thread_resize_handle.get(),
-            "visible",
-            Some(&false.to_value()),
-        );
-        self.add_breakpoint(thread_breakpoint);
+        // Adwaita applies only one breakpoint at a time. Both narrow
+        // layouts need the overlay thread, and the narrowest also folds chats.
+        for max_width in [1400.0, 960.0] {
+            let thread_breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+                adw::BreakpointConditionLengthType::MaxWidth,
+                max_width,
+                adw::LengthUnit::Sp,
+            ));
+            if max_width == 960.0 {
+                thread_breakpoint.add_setter(
+                    &imp.workspace_split.get(),
+                    "collapsed",
+                    Some(&true.to_value()),
+                );
+            }
+            thread_breakpoint.add_setter(
+                &imp.thread_split.get(),
+                "collapsed",
+                Some(&true.to_value()),
+            );
+            thread_breakpoint.add_setter(
+                &imp.thread_split.get(),
+                "pin-sidebar",
+                Some(&false.to_value()),
+            );
+            thread_breakpoint.add_setter(
+                &imp.thread_split.get(),
+                "sidebar-width-fraction",
+                Some(&1.0_f64.to_value()),
+            );
+            thread_breakpoint.add_setter(
+                &imp.thread_split.get(),
+                "max-sidebar-width",
+                Some(&1000.0_f64.to_value()),
+            );
+            thread_breakpoint.add_setter(
+                &imp.thread_resize_handle.get(),
+                "visible",
+                Some(&false.to_value()),
+            );
+            self.add_breakpoint(thread_breakpoint);
+        }
     }
 
     fn configure_accessibility(&self) {
