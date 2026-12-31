@@ -1203,7 +1203,7 @@ mod graphical {
             button.activate_action("author.profile", None).unwrap();
             assert_eq!(seen.borrow().len(), 1);
 
-            // Bots get a plain header.
+            // Bot users get the same menu as people.
             let mut bot = test_context();
             bot.bot_user_ids = Arc::new(HashSet::from(["U123".to_string()]));
             let widget = build_timeline_message_widget(
@@ -1216,7 +1216,14 @@ mod graphical {
                 Some(&on_action),
                 true,
             );
-            assert!(find_menu_button(widget.upcast_ref()).is_none());
+            let button = find_menu_button(widget.upcast_ref()).expect("author menu button");
+            seen.borrow_mut().clear();
+            button.activate_action("author.message", None).unwrap();
+            button.activate_action("author.profile", None).unwrap();
+            assert_eq!(
+                *seen.borrow(),
+                ["MessageUser(\"U123\")", "ShowProfile(\"U123\")"]
+            );
         });
     }
 
@@ -4204,11 +4211,7 @@ mod graphical {
                     });
                     bench_component(&host, &mut stats, "author_menu_button", || {
                         let label = Label::new(Some("Alice"));
-                        let access = crate::author_menu::author_menu_access(
-                            Some("U123"),
-                            None,
-                            &HashSet::new(),
-                        );
+                        let access = crate::author_menu::author_menu_access(Some("U123"), None);
                         let button = crate::author_menu::author_menu_button(
                             &label,
                             "U123",

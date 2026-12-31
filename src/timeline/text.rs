@@ -214,7 +214,6 @@ pub(crate) fn attach_label_links(
     }
 
     let current_user_id = context.current_user_id.clone();
-    let bot_user_ids = Arc::clone(&context.bot_user_ids);
     let on_action = on_action.cloned();
     label.connect_activate_link(move |label, uri| {
         let pointing_to = label_click_rect(label, last_click.take());
@@ -224,7 +223,6 @@ pub(crate) fn attach_label_links(
                     label,
                     user_id,
                     current_user_id.as_deref(),
-                    &bot_user_ids,
                     on_action.clone(),
                     pointing_to,
                 );
@@ -278,7 +276,6 @@ fn attach_text_view_links(
     }
     let click = gtk::GestureClick::new();
     let current_user_id = context.current_user_id.clone();
-    let bot_user_ids = Arc::clone(&context.bot_user_ids);
     let on_action = on_action.cloned();
     // Resolve view from gesture: capturing view form strong cycle and leak view.
     click.connect_released(move |gesture, _, x, y| {
@@ -300,7 +297,6 @@ fn attach_text_view_links(
                             &click_view,
                             user_id,
                             current_user_id.as_deref(),
-                            &bot_user_ids,
                             on_action.clone(),
                             Some(rect),
                         );

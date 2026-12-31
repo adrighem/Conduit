@@ -55,6 +55,7 @@ fn composer_completion_description_announces_person_and_position() {
         full_name: Some("Ada Lovelace".to_string()),
         username: Some("ada.dev".to_string()),
         search_aliases: Vec::new(),
+        is_bot: false,
     });
 
     assert_eq!(
@@ -71,6 +72,7 @@ fn composer_completion_description_announces_group_mentions() {
         full_name: Some("Developers".to_string()),
         username: None,
         search_aliases: Vec::new(),
+        is_bot: false,
     });
 
     assert_eq!(

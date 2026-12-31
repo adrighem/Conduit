@@ -65,6 +65,8 @@ pub struct MentionCandidate {
     pub full_name: Option<String>,
     pub username: Option<String>,
     pub search_aliases: Vec<String>,
+    /// A bot user (installed app), suggested after equally good matches.
+    pub is_bot: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1242,11 +1244,16 @@ fn add_unique_alias(aliases: &mut Vec<String>, alias: &str) {
     }
 }
 
+/// People and installed apps that `@` completion offers. Bot users stay in:
+/// mentioning an app is how Slack delivers its `app_mention` event, and a bot
+/// mention is the same `<@U...>` user mention as a person's. Deactivated
+/// people and removed apps are left out. People come before bots, each by
+/// lowercased display name and ID.
 pub fn mention_candidates(users: &[SlackUser]) -> Vec<MentionCandidate> {
     let mut candidates_by_id: HashMap<String, MentionCandidate> = HashMap::new();
 
     for user in users {
-        if user.deleted.unwrap_or(false) || user.is_bot.unwrap_or(false) {
+        if user.deleted.unwrap_or(false) {
             continue;
         }
         let Some(user_id) = user.id.as_deref().filter(|user_id| valid_user_id(user_id)) else {
@@ -1262,6 +1269,7 @@ pub fn mention_candidates(users: &[SlackUser]) -> Vec<MentionCandidate> {
             .into_iter()
             .filter_map(|alias| trimmed_owned(Some(alias)))
             .collect::<Vec<_>>();
+        let is_bot = user.is_bot == Some(true);
 
         match candidates_by_id.entry(user_id.to_string()) {
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -1271,10 +1279,12 @@ pub fn mention_candidates(users: &[SlackUser]) -> Vec<MentionCandidate> {
                     full_name,
                     username,
                     search_aliases: aliases,
+                    is_bot,
                 });
             }
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 let candidate = entry.get_mut();
+                candidate.is_bot |= is_bot;
                 if candidate.full_name.is_none() {
                     candidate.full_name = full_name;
                 }
@@ -1291,6 +1301,7 @@ pub fn mention_candidates(users: &[SlackUser]) -> Vec<MentionCandidate> {
     let mut candidates = candidates_by_id.into_values().collect::<Vec<_>>();
     candidates.sort_by_cached_key(|candidate| {
         (
+            candidate.is_bot,
             candidate.display_name.to_lowercase(),
             candidate.user_id.clone(),
         )
@@ -1312,11 +1323,11 @@ pub fn common_prefix_len<T: PartialEq>(previous: &[T], next: &[T]) -> usize {
 }
 
 /// Mention candidates prepared for completion; see [`CompletionIndex`].
-pub type MentionCompletionIndex = CompletionIndex<MentionCandidate, (u8, String, String)>;
+pub type MentionCompletionIndex = CompletionIndex<MentionCandidate, (bool, u8, String, String)>;
 
 /// Prepares `candidates` once so each keystroke only scores matches. Among
-/// equal scores people come before groups and broadcasts, then by lowercased
-/// display name and ID.
+/// equal scores bots come last; the rest list people before groups and
+/// broadcasts. Remaining ties go by lowercased display name and ID.
 pub fn mention_completion_index(candidates: &[MentionCandidate]) -> MentionCompletionIndex {
     CompletionIndex::new(
         candidates
@@ -1341,7 +1352,7 @@ pub fn mention_completion_index(candidates: &[MentionCandidate]) -> MentionCompl
                     ),
                     name_key.clone(),
                     Some(candidate.user_id.clone()),
-                    (rank, name_key, candidate.user_id.clone()),
+                    (candidate.is_bot, rank, name_key, candidate.user_id.clone()),
                 )
             })
             .collect(),
@@ -2576,6 +2587,11 @@ mod tests {
                 is_bot: Some(true),
                 ..user(Some("U4"), Some("Bot"), None, None)
             },
+            SlackUser {
+                is_bot: Some(true),
+                deleted: Some(true),
+                ..user(Some("U7"), Some("Removed Bot"), None, None)
+            },
             user(None, Some("Missing ID"), None, None),
             user(Some("U-5"), Some("Invalid ID"), None, None),
             user(Some("U6"), None, None, None),
@@ -2588,7 +2604,15 @@ mod tests {
                 .iter()
                 .map(|candidate| candidate.user_id.as_str())
                 .collect::<Vec<_>>(),
-            vec!["U1", "W2"]
+            vec!["U1", "W2", "U4"],
+            "an installed app can be mentioned after people, a removed one cannot"
+        );
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|candidate| candidate.is_bot)
+                .collect::<Vec<_>>(),
+            vec![false, false, true]
         );
         assert_eq!(candidates[0].display_name, "Ada");
         assert_eq!(candidates[0].full_name.as_deref(), Some("Ada Lovelace"));
@@ -2608,6 +2632,7 @@ mod tests {
                 full_name: None,
                 username: None,
                 search_aliases: Vec::new(),
+                is_bot: false,
             },
             MentionCandidate {
                 user_id: "U2".to_string(),
@@ -2615,6 +2640,7 @@ mod tests {
                 full_name: Some("Ada Lovelace".to_string()),
                 username: Some("ada.dev".to_string()),
                 search_aliases: vec!["Áda".to_string()],
+                is_bot: false,
             },
             MentionCandidate {
                 user_id: "U1".to_string(),
@@ -2622,6 +2648,7 @@ mod tests {
                 full_name: Some("Ada Byron".to_string()),
                 username: Some("byron".to_string()),
                 search_aliases: Vec::new(),
+                is_bot: false,
             },
         ];
 
@@ -2664,6 +2691,37 @@ mod tests {
             search_mention_candidates(&candidates, "zil", 10)[0].user_id,
             "U3"
         );
+    }
+
+    #[test]
+    fn mention_search_ranks_bots_below_people_only_at_equal_match_quality() {
+        let bot = |id: &str, name: &str| SlackUser {
+            is_bot: Some(true),
+            ..user(Some(id), Some(name), None, None)
+        };
+        let candidates = mention_candidates(&[
+            bot("U1", "Deploy"),
+            user(Some("U2"), Some("Deploy"), None, None),
+            bot("U3", "Ship"),
+            user(Some("U4"), Some("Shipping"), None, None),
+        ]);
+        let index = mention_completion_index(&candidates);
+
+        for (query, expected) in [("deploy", ["U2", "U1"]), ("ship", ["U3", "U4"])] {
+            let found = search_mention_index(&index, query, &mut None, 10);
+            assert_eq!(
+                found
+                    .iter()
+                    .map(|candidate| candidate.user_id.as_str())
+                    .collect::<Vec<_>>(),
+                expected,
+                "query {query:?}"
+            );
+            assert_eq!(
+                found,
+                legacy_search_mention_candidates(&candidates, query, 10)
+            );
+        }
     }
 
     /// The full-scan search that completion used before it kept an index,
@@ -2712,6 +2770,7 @@ mod tests {
         matches.sort_by_cached_key(|(candidate, score)| {
             (
                 Reverse(*score),
+                candidate.is_bot,
                 MentionTarget::classify(&candidate.user_id).suggestion_rank(),
                 candidate.display_name.to_lowercase(),
                 candidate.user_id.clone(),
@@ -2783,12 +2842,15 @@ mod tests {
         let users = (0..count)
             .map(|index| {
                 let (first, last) = (FIRST[index % 8], LAST[index / 8 % 6]);
-                user(
-                    Some(&format!("U{index:05}")),
-                    Some(first),
-                    Some(&format!("{first} {last}")),
-                    Some(&format!("{}.{}", first.to_lowercase(), last.to_lowercase())),
-                )
+                SlackUser {
+                    is_bot: Some(index % 11 == 3),
+                    ..user(
+                        Some(&format!("U{index:05}")),
+                        Some(first),
+                        Some(&format!("{first} {last}")),
+                        Some(&format!("{}.{}", first.to_lowercase(), last.to_lowercase())),
+                    )
+                }
             })
             .collect::<Vec<_>>();
         let groups = [SlackUserGroup {
@@ -2892,6 +2954,7 @@ mod tests {
             full_name: None,
             username: None,
             search_aliases: Vec::new(),
+            is_bot: false,
         };
         let candidates = vec![candidate("Alicia"), candidate("Ali")];
         let index = mention_completion_index(&candidates);
@@ -2979,6 +3042,7 @@ mod tests {
             full_name: None,
             username: None,
             search_aliases: Vec::new(),
+            is_bot: false,
         };
         let text = "Živjo @zo";
         let insertion =
