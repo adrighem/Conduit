@@ -1500,6 +1500,34 @@ impl SlackApi {
         Ok(response.usergroups)
     }
 
+    pub(crate) async fn download_timeline_asset(
+        &self,
+        source: &str,
+    ) -> Result<DownloadedPreviewAsset> {
+        let Some(id) = source.strip_prefix("bot-avatar:") else {
+            return self.download_preview_asset(source).await;
+        };
+        let url = self.bot_avatar_url(id).await?;
+        self.download_preview_asset(&url).await
+    }
+
+    async fn bot_avatar_url(&self, id: &str) -> Result<String> {
+        if !crate::models::valid_bot_id(id) {
+            return Err(SlackError::validation("Invalid bot ID"));
+        }
+        let response: BotInfoResponse = self
+            .post_form("bots.info", &[("bot", id.to_owned())])
+            .await?;
+        response
+            .bot
+            .as_ref()
+            .filter(|bot| bot.id.as_deref() == Some(id))
+            .and_then(crate::models::SlackBotProfile::avatar_url)
+            .filter(|url| is_trusted_avatar_url(url))
+            .map(str::to_owned)
+            .ok_or_else(|| SlackError::validation("No Slack bot avatar available"))
+    }
+
     pub async fn download_preview_asset(&self, url: &str) -> Result<DownloadedPreviewAsset> {
         if !supports_native_preview_asset_url(url) {
             return Err(SlackError::validation(
@@ -3456,6 +3484,14 @@ struct EmojiListResponse {
     emoji: HashMap<String, String>,
 }
 impl_slack_response!(EmojiListResponse);
+
+#[derive(Debug, Deserialize)]
+struct BotInfoResponse {
+    ok: bool,
+    error: Option<String>,
+    bot: Option<crate::models::SlackBotProfile>,
+}
+impl_slack_response!(BotInfoResponse);
 
 #[derive(Debug, Deserialize)]
 struct PostMessageResponse {

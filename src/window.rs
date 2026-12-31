@@ -3476,6 +3476,8 @@ fn message_image_asset_requests<'a, T: std::borrow::Borrow<SlackMessage> + 'a>(
             .or_else(|| msg.avatar_url())
         {
             retain_image_asset_request(&mut requests, bounded_image_asset_request(url));
+        } else if let Some(key) = msg.bot_avatar_key() {
+            retain_image_asset_request(&mut requests, Some((key.clone(), key)));
         }
     }
     let mut requests = requests.into_iter().collect::<Vec<_>>();

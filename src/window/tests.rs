@@ -3535,6 +3535,33 @@ fn recent_reaction_history_keeps_duplicates_and_latest_uses_up_to_limit() {
 }
 
 #[test]
+fn bot_avatar_requests_deduplicate_and_refresh_only_matching_messages() {
+    let mut bot = SlackMessage {
+        ts: "1".into(),
+        bot_id: Some("B123".into()),
+        ..Default::default()
+    };
+    bot.refresh_canonical_content();
+    let mut other = bot.clone();
+    other.ts = "2".into();
+    let messages = [bot, other, SlackMessage::default()];
+    let requests = message_image_asset_requests(&messages, &HashMap::new(), &HashMap::new());
+    assert_eq!(
+        requests,
+        vec![("bot-avatar:B123".into(), "bot-avatar:B123".into())]
+    );
+    assert_eq!(
+        messages_showing_image_asset(
+            &messages,
+            &HashMap::new(),
+            |k| k == "bot-avatar:B123",
+            &HashSet::new()
+        ),
+        HashSet::from(["1".into(), "2".into()])
+    );
+}
+
+#[test]
 fn message_image_requests_include_each_cached_avatar_once() {
     let messages = [
         SlackMessage {

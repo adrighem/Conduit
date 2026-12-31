@@ -453,7 +453,12 @@ pub fn build_avatar_widget(message: &SlackMessage, context: &MessageRenderContex
         .map(String::as_str)
         .or_else(|| message.avatar_url());
 
-    if let Some(url) = avatar_source_url {
+    let fallback = if avatar_source_url.is_none() {
+        message.bot_avatar_key()
+    } else {
+        None
+    };
+    if let Some(url) = avatar_source_url.or(fallback.as_deref()) {
         // Only cached downloads: `url` comes from Slack (icon_url, bot icons)
         // and must never be opened as a local path.
         if let Some(path) = resolve_cached_asset_path(url, context) {

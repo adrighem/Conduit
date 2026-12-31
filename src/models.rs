@@ -817,6 +817,12 @@ pub struct SlackBotProfile {
     pub icons: Option<SlackIcons>,
 }
 
+pub(crate) fn valid_bot_id(id: &str) -> bool {
+    id.starts_with('B')
+        && (2..=64).contains(&id.len())
+        && id.bytes().all(|c| c.is_ascii_alphanumeric())
+}
+
 impl SlackBotProfile {
     pub fn display_name(&self) -> Option<&str> {
         non_empty(self.name.as_deref())
@@ -1591,6 +1597,16 @@ impl SlackMessage {
                     .as_ref()
                     .and_then(SlackBotProfile::avatar_url)
             })
+    }
+
+    /// Slack sometimes sends only a bot ID, especially for app replies.
+    /// Keep a stable cache key even when no profile was embedded.
+    pub(crate) fn bot_avatar_key(&self) -> Option<String> {
+        if self.avatar_url().is_some() || self.icon_emoji().is_some() {
+            return None;
+        }
+        let id = self.author.bot_id().or(self.bot_id.as_deref())?;
+        valid_bot_id(id).then(|| format!("bot-avatar:{id}"))
     }
 
     pub fn icon_emoji(&self) -> Option<&str> {

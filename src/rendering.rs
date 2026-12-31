@@ -95,6 +95,7 @@ pub(crate) fn message_uses_image_asset_matching(
     is_key: impl Fn(&str) -> bool,
 ) -> bool {
     message.avatar_url().is_some_and(&is_key)
+        || message.bot_avatar_key().as_deref().is_some_and(&is_key)
         || message
             .display_files()
             .flat_map(SlackFile::preview_candidates)

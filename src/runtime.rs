@@ -6199,7 +6199,7 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                 ),
             }
 
-            match api.download_preview_asset(&url).await {
+            match api.download_timeline_asset(&url).await {
                 Ok(downloaded) => {
                     crate::debug::log(
                         "runtime",
