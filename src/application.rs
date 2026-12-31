@@ -883,7 +883,15 @@ impl ConduitApplication {
             glib::Char::from(b'\0'),
             glib::OptionFlags::NONE,
             glib::OptionArg::None,
-            "Use lower-memory rendering and allocator settings on startup",
+            "Enable low-memory mode for this launch",
+            None,
+        );
+        self.add_main_option(
+            "no-low-memory",
+            glib::Char::from(b'\0'),
+            glib::OptionFlags::NONE,
+            glib::OptionArg::None,
+            "Disable low-memory mode for this launch",
             None,
         );
     }
@@ -1109,6 +1117,31 @@ impl ConduitApplication {
         let dialog = adw::PreferencesDialog::builder()
             .title("Preferences")
             .build();
+        let marker = config::low_memory_marker();
+        let memory_group = adw::PreferencesGroup::builder()
+            .title(gettext("Memory"))
+            .build();
+        let memory = adw::SwitchRow::builder()
+            .title(gettext("Low-memory mode"))
+            .subtitle(gettext(
+                "Uses smaller caches and may slow scrolling. Takes effect on the next start.",
+            ))
+            .active(marker.is_file())
+            .build();
+        let weak_dialog = dialog.downgrade();
+        memory.connect_active_notify(move |row| {
+            if row.is_active() == marker.is_file() {
+                return;
+            }
+            if let Err(error) = config::save_low_memory(&marker, row.is_active()) {
+                row.set_active(marker.is_file());
+                if let Some(dialog) = weak_dialog.upgrade() {
+                    dialog.add_toast(adw::Toast::new(&error.to_string()));
+                }
+            }
+        });
+        memory_group.add(&memory);
+        page.add(&memory_group);
         let realtime_group_for_status = realtime_group.clone();
         let realtime_status_row_for_status = realtime_status_row.clone();
         let realtime_status_label_for_status = realtime_status_label.clone();
