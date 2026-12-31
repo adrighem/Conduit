@@ -446,15 +446,26 @@ fn normalize_block_element_for_matching(mut element: Value) -> Value {
 }
 
 fn blocks_match_editable_draft(message: &SlackMessage, draft: &RichComposerDraft) -> bool {
-    let Some(Value::Array(original_blocks)) = message.blocks.as_ref() else {
-        return false;
-    };
     let Some(payload) = draft.slack_payload() else {
         return false;
     };
     let Ok(Value::Array(generated_blocks)) = serde_json::from_str::<Value>(&payload.blocks_json)
     else {
         return false;
+    };
+    // Cache compaction discards the original Slack blocks. Verify that
+    // serializing the draft reconstructs every stored rich-text node before
+    // offering an edit. Keep the stricter wire comparison when available.
+    let Some(Value::Array(original_blocks)) = message.blocks.as_ref() else {
+        return message.blocks.is_none()
+            && crate::rich_message_normalize::normalize_blocks_with_files(
+                &Value::Array(generated_blocks),
+                "Choose an option",
+                "More actions",
+                &[],
+            )
+            .nodes()
+                == message.document.nodes();
     };
     let normalized_original = original_blocks
         .iter()
@@ -2124,6 +2135,44 @@ mod tests {
     }
 
     #[test]
+    fn client_posted_message_keeps_edit_and_delete_after_cache_round_trip() {
+        let mut message = SlackMessage {
+            user: Some("U1".into()),
+            ts: "1.0".into(),
+            client_msg_id: Some("f5442bcd-fdf5-4e84-94be-d1d834b73511".into()),
+            app_id: Some("A1".into()),
+            bot_id: Some("B1".into()),
+            text: Some("Hello".into()),
+            blocks: Some(json!([{"type":"rich_text","elements":[
+                {"type":"rich_text_section","elements":[{"type":"text","text":"Hello"}]}
+            ]}])),
+            ..Default::default()
+        };
+        message.refresh_canonical_content();
+        for cached in [false, true] {
+            if cached {
+                message.discard_wire_content();
+            }
+            assert!(message.editable_by(Some("U1")));
+            assert!(message.deletable_by(Some("U1")));
+            assert!(!message.deletable_by(Some("U2")));
+            assert!(!message.deletable_by(None));
+            assert!(!message.editable_by(Some("U2")));
+            assert!(!message.editable_by(None));
+            let (draft, rich) = composer_draft_from_message(&message, &HashMap::new()).unwrap();
+            assert!(rich);
+            assert_eq!(draft.text, "Hello");
+        }
+        message.is_ephemeral = Some(true);
+        assert!(!message.editable_by(Some("U1")));
+        assert!(!message.deletable_by(Some("U1")));
+        message.is_ephemeral = None;
+        message.client_msg_id = None;
+        assert!(!message.editable_by(Some("U1")));
+        assert!(!message.deletable_by(Some("U1")));
+    }
+
+    #[test]
     fn canonical_message_rich_text_becomes_an_editable_draft() {
         let message = SlackMessage {
             text: Some("fallback".into()),
@@ -2304,10 +2353,12 @@ mod tests {
 
         let mut cached_without_wire_blocks = message;
         cached_without_wire_blocks.blocks = None;
-        assert_eq!(
-            composer_draft_from_message(&cached_without_wire_blocks, &HashMap::new()),
-            None
-        );
+        let (cached, rich) =
+            composer_draft_from_message(&cached_without_wire_blocks, &HashMap::new())
+                .expect("cached links and channel mentions should round-trip");
+        assert!(rich);
+        assert_eq!(cached.text, "Docs in #C123");
+        assert_eq!(cached.entities, draft.entities);
     }
 
     #[test]
