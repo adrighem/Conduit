@@ -584,6 +584,49 @@ def main() -> None:
             finally:
                 stop_process(process)
 
+        # Exercise the default Telegram controls before testing the original
+        # Conduit edit bindings with a separate, overridden schema.
+        telegram_state = temporary_path / "telegram-edit.json"
+        process = subprocess.Popen(
+            [str(binary)],
+            env={
+                **environment,
+                "GSETTINGS_BACKEND": "memory",
+                "CONDUIT_TEST_PRIORITY": "1",
+                "CONDUIT_TEST_MESSAGE_EDIT": "1",
+                "CONDUIT_TEST_MESSAGE_EDIT_FILE": str(telegram_state),
+                "CONDUIT_TEST_MESSAGE_EDIT_NO_RUNTIME": "1",
+            },
+            text=True,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            window_id = wait_for_window(process)
+            press(window_id, "ctrl+m", "Up")
+            wait_until(lambda: message_edit_state(telegram_state, "editing"))
+            press(window_id, "ctrl+1")
+            assert composer_text(window_id) == "Last sent message"
+            press(window_id, "Escape")
+            wait_until(lambda: message_edit_state(telegram_state, "canceled"))
+            replace_composer_text(window_id, "Parked draft")
+            press(window_id, "ctrl+s")
+            type_text(window_id, "Temporary")
+            assert composer_text(window_id) == "Temporary"
+            replace_composer_text(window_id, "")
+            press(window_id, "ctrl+s")
+            assert composer_text(window_id) == "Parked draft"
+        finally:
+            stop_process(process)
+
+        legacy = temporary_path / "legacy"
+        legacy.mkdir()
+        (legacy / "90-legacy.gschema.override").write_text(
+            "[eu.vanadrighem.conduit]\ntelegram-shortcuts=false\n"
+        )
+        compile_test_schema(schema, legacy)
+        environment["GSETTINGS_SCHEMA_DIR"] = str(legacy)
+        environment["GSETTINGS_BACKEND"] = "memory"
+
         message_edit_path = temporary_path / "message-edit.json"
         message_edit_completion_path = temporary_path / "message-edit-completion.json"
         edit_environment = environment.copy()

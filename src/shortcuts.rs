@@ -18,6 +18,72 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+type ShortcutGroup = (&'static str, &'static [(&'static str, &'static str)]);
+pub const TELEGRAM_GUIDE: &[ShortcutGroup] = &[
+    (
+        "Conversations",
+        &[
+            ("Open a Priority conversation", "Ctrl or Alt + 1–8"),
+            ("Recent conversations · release Ctrl to open", "Ctrl + Tab"),
+            ("Cycle backwards", "Ctrl + Shift + Tab"),
+            ("Previous or next conversation", "Alt + ↑ / ↓"),
+            ("Skip to unread", "Alt + Shift + ↑ / ↓"),
+            ("First or last conversation", "Ctrl + Alt + Home / End"),
+            ("Change canvas tab or conversation", "Ctrl + PgUp / PgDn"),
+            ("Back or forward", "Alt + ← / →"),
+            ("Find a conversation", "Ctrl + K"),
+            ("New message", "Ctrl + J"),
+            ("Search this conversation", "Ctrl + F"),
+            ("Search workspace", "Ctrl + Shift + F"),
+            ("Conversation menu", r"Ctrl + \"),
+            ("Conversation details", "Ctrl + ]"),
+            ("Mark read", "Ctrl + Shift + R"),
+            ("Start or join a Slack huddle", "Ctrl + Shift + K"),
+            ("Record voice in composer", "Ctrl + R"),
+            ("Jump to bottom", "Alt + Enter"),
+            ("Actions for hovered message", "Ctrl + Space"),
+        ],
+    ),
+    (
+        "Writing",
+        &[
+            ("Focus composer", "Ctrl + M"),
+            ("Edit last message · empty composer", "↑"),
+            (
+                "Reply to older or newer message · empty composer",
+                "Ctrl + ↑ / ↓",
+            ),
+            ("Stash or restore text draft", "Ctrl + S"),
+            ("Upload file", "Ctrl + O"),
+            ("Bold, italic or underline", "Ctrl + B / I / U"),
+            ("Link selected text", "Ctrl + K"),
+            ("Strike, code or quote", "Ctrl + Shift + X / M / ."),
+            ("Clear formatting", "Ctrl + Shift + N"),
+            ("Paste plain text", "Ctrl + Shift + V"),
+            ("Send", "Enter"),
+            ("New line", "Shift or Ctrl + Enter"),
+            ("Close thread", "Ctrl + Shift + W"),
+        ],
+    ),
+    (
+        "Workspace",
+        &[
+            ("Previous or next view", "Ctrl + Shift + ↑ / ↓"),
+            (
+                "Messages, Activity, Threads, Files, Later",
+                "Ctrl + Shift + 1–5",
+            ),
+            ("Refresh", "F5"),
+            ("Smaller, larger or reset text or image", "Ctrl + − / + / 0"),
+            ("Save media in viewer", "Ctrl + S"),
+            ("Preferences", "Ctrl + ,"),
+            ("Keyboard shortcuts", "Ctrl + ?"),
+            ("Close window", "Ctrl + W / F4"),
+            ("Quit", "Ctrl + Q"),
+        ],
+    ),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActionShortcut {
     pub action: &'static str,

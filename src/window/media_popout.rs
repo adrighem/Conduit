@@ -39,7 +39,23 @@ impl ConduitWindow {
             })
     }
 
-    pub(super) fn media_key_pressed(&self, key: gtk::gdk::Key) -> glib::Propagation {
+    pub(super) fn media_key_pressed(
+        &self,
+        key: gtk::gdk::Key,
+        state: gtk::gdk::ModifierType,
+    ) -> glib::Propagation {
+        use gtk::gdk::Key as K;
+        if state.contains(gtk::gdk::ModifierType::CONTROL_MASK) && self.telegram_keys_enabled() {
+            match key {
+                K::s => self.save_current_media(),
+                K::plus | K::equal | K::KP_Add => self.adjust_media_zoom(1.25),
+                K::minus | K::KP_Subtract => self.adjust_media_zoom(0.8),
+                K::_0 | K::KP_0 => self.reset_media_zoom(),
+                K::w | K::F4 => self.close_media_viewer(),
+                _ => return glib::Propagation::Proceed,
+            }
+            return glib::Propagation::Stop;
+        }
         match key {
             gtk::gdk::Key::Escape => self.close_media_viewer(),
             gtk::gdk::Key::Left => self.navigate_media(-1),
@@ -84,11 +100,11 @@ impl ConduitWindow {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak_window = self.downgrade();
-        keys.connect_key_pressed(move |_, key, _, _| {
+        keys.connect_key_pressed(move |_, key, _, state| {
             weak_window
                 .upgrade()
                 .map_or(glib::Propagation::Proceed, |window| {
-                    window.media_key_pressed(key)
+                    window.media_key_pressed(key, state)
                 })
         });
         popout.add_controller(keys);

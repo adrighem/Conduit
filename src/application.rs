@@ -1030,6 +1030,32 @@ impl ConduitApplication {
         let Some(window) = self.active_window() else {
             return;
         };
+        if gio::Settings::new(config::APPLICATION_ID).boolean(config::TELEGRAM_KEYS) {
+            let dialog = adw::PreferencesDialog::builder()
+                .title(gettext("Keyboard shortcuts"))
+                .search_enabled(true)
+                .build();
+            let page = adw::PreferencesPage::builder()
+                .title(gettext("Telegram-style shortcuts"))
+                .build();
+            for &(heading, bindings) in crate::shortcuts::TELEGRAM_GUIDE {
+                let group = adw::PreferencesGroup::builder()
+                    .title(gettext(heading))
+                    .build();
+                for &(action, keys) in bindings {
+                    let row = adw::ActionRow::builder().title(gettext(action)).build();
+                    let label = gtk::Label::new(Some(keys));
+                    label.add_css_class("accent");
+                    label.add_css_class("heading");
+                    row.add_suffix(&label);
+                    group.add(&row);
+                }
+                page.add(&group);
+            }
+            dialog.add(&page);
+            dialog.present(Some(&window));
+            return;
+        }
         let builder = gtk::Builder::from_resource("/eu/vanadrighem/conduit/shortcuts-dialog.ui");
         if let Some(dialog) = builder.object::<gtk::ShortcutsWindow>("shortcuts_dialog") {
             dialog.set_transient_for(Some(&window));
@@ -1102,6 +1128,28 @@ impl ConduitApplication {
             .title("Preferences")
             .icon_name("view-list-symbolic")
             .build();
+        let keyboard = adw::PreferencesGroup::builder()
+            .title(gettext("Keyboard"))
+            .build();
+        let keys = adw::SwitchRow::builder()
+            .title(gettext("Telegram-style shortcuts"))
+            .subtitle(gettext(
+                "Use ↑ to edit, Ctrl+↑ to reply and Ctrl+1–8 for Priority.",
+            ))
+            .build();
+        settings
+            .bind(config::TELEGRAM_KEYS, &keys, "active")
+            .build();
+        keyboard.add(&keys);
+        let guide = adw::ActionRow::builder()
+            .title(gettext("Keyboard shortcuts"))
+            .action_name("app.shortcuts")
+            .activatable(true)
+            .build();
+        guide.add_suffix(&gtk::ShortcutLabel::new("<Control>question"));
+        keyboard.add(&guide);
+        page.add(&keyboard);
+
         page.add(&notifications_group);
         page.add(&realtime_group);
         page.add(&account_group);

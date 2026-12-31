@@ -1,3 +1,4 @@
+pub const TELEGRAM_KEYS: &str = "telegram-shortcuts";
 use std::path::PathBuf;
 
 pub const APPLICATION_ID: &str = "eu.vanadrighem.conduit";
