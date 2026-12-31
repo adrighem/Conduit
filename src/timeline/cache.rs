@@ -14,9 +14,10 @@ pub(crate) const MAX_TEXTURE_CACHE_SIZE: usize = 256;
 /// inline images use the display-sized previews below.
 pub(crate) const MAX_TEXTURE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// Inline previews, each at most `decode::PREVIEW_MAX_SIDE` a side.
+const MAX_PREVIEW_TEXTURE_CACHE_BYTES: usize = 32 * 1024 * 1024;
+/// The same two budgets in low-memory mode.
 const COMPACT_TEXTURE_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const COMPACT_PREVIEW_TEXTURE_CACHE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_PREVIEW_TEXTURE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 pub(crate) type CacheEntry = gtk::gdk::Texture;
 
