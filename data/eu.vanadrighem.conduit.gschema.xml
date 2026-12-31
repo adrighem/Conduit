@@ -61,5 +61,15 @@
 			<summary>Main window maximized state</summary>
 			<description>Whether the main window was maximized when Conduit last closed.</description>
 		</key>
+	<key name="interface-text-scale" type="i">
+			<range min="70" max="150"/>
+			<default>100</default>
+			<summary>Interface font size as a percentage of the desktop font size</summary>
+		</key>
+	<key name="message-text-scale" type="i">
+			<range min="70" max="150"/>
+			<default>100</default>
+			<summary>Message text size as a percentage of the desktop font size</summary>
+		</key>
 	</schema>
 </schemalist>

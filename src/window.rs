@@ -657,6 +657,7 @@ mod imp {
         pub(super) message_composer_toolbar: RefCell<Option<ComposerToolbar>>,
         pub(super) thread_composer_toolbar: RefCell<Option<ComposerToolbar>>,
         pub(super) composer_format_css_provider: RefCell<Option<gtk::CssProvider>>,
+        pub(super) reading_css_provider: RefCell<Option<gtk::CssProvider>>,
         pub(super) workspace_theme_css_provider: RefCell<Option<gtk::CssProvider>>,
         pub(super) message_mentions: RefCell<Vec<ComposerMentionMark>>,
         pub(super) thread_mentions: RefCell<Vec<ComposerMentionMark>>,
@@ -1025,6 +1026,9 @@ mod imp {
 
         fn dispose(&self) {
             if let Some(provider) = self.composer_format_css_provider.borrow_mut().take() {
+                gtk::style_context_remove_provider_for_display(&self.obj().display(), &provider);
+            }
+            if let Some(provider) = self.reading_css_provider.borrow_mut().take() {
                 gtk::style_context_remove_provider_for_display(&self.obj().display(), &provider);
             }
             if let Some(provider) = self.workspace_theme_css_provider.borrow_mut().take() {
@@ -5360,6 +5364,37 @@ impl ConduitWindow {
     fn setup_settings(&self) {
         let settings = load_application_settings();
         self.restore_window_state(&settings);
+        let provider = gtk::CssProvider::new();
+        gtk::style_context_add_provider_for_display(
+            &self.display(),
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        *self.imp().reading_css_provider.borrow_mut() = Some(provider.clone());
+        let apply_size = move |settings: &gio::Settings| {
+            let interface = settings.int(config::INTERFACE_TEXT_SCALE);
+            let percent = settings.int(config::MESSAGE_TEXT_SCALE);
+            provider.load_from_string(&format!(
+                // Libadwaita sets absolute font sizes on these classes. Scaling
+                // the list alone changes author names but leaves message text fixed.
+                "window {{ font-size: {interface}%; }}
+                .conduit-timeline .document, .message-size-preview {{
+                    font-size: calc(var(--document-font-size) * {percent} / 100);
+                }}
+                .conduit-timeline .monospace {{
+                    font-size: calc(var(--monospace-font-size) * {percent} / 100);
+                }}"
+            ));
+        };
+        apply_size(&settings);
+        settings.connect_changed(None, move |settings, key| {
+            if matches!(
+                key,
+                config::INTERFACE_TEXT_SCALE | config::MESSAGE_TEXT_SCALE
+            ) {
+                apply_size(settings);
+            }
+        });
         *self.imp().drafts.borrow_mut() = DraftSettings::new(settings.clone()).load();
         let (workspace_id, channel_id) = settings
             .value(config::LAST_CONVERSATION_KEY)
@@ -16107,12 +16142,12 @@ fn update_huddle_device_picker(
 }
 
 #[cfg(not(test))]
-fn load_application_settings() -> gio::Settings {
+pub(crate) fn load_application_settings() -> gio::Settings {
     gio::Settings::new(config::APPLICATION_ID)
 }
 
 #[cfg(test)]
-fn load_application_settings() -> gio::Settings {
+pub(crate) fn load_application_settings() -> gio::Settings {
     thread_local! {
         static TEST_SCHEMA: std::cell::OnceCell<gio::SettingsSchema> = const { std::cell::OnceCell::new() };
     }

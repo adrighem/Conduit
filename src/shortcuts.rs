@@ -26,6 +26,18 @@ pub struct ActionShortcut {
 
 pub const APP_SHORTCUTS: &[ActionShortcut] = &[
     ActionShortcut {
+        action: "app.smaller-text",
+        accelerators: &["<control>minus"],
+    },
+    ActionShortcut {
+        action: "app.larger-text",
+        accelerators: &["<control>plus"],
+    },
+    ActionShortcut {
+        action: "app.reset-text",
+        accelerators: &["<control>0"],
+    },
+    ActionShortcut {
         action: "app.quit",
         accelerators: &["<control>q"],
     },

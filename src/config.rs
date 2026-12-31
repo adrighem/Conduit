@@ -1,3 +1,5 @@
+pub const MESSAGE_TEXT_SCALE: &str = "message-text-scale";
+pub const INTERFACE_TEXT_SCALE: &str = "interface-text-scale";
 use std::path::PathBuf;
 
 pub const APPLICATION_ID: &str = "eu.vanadrighem.conduit";
