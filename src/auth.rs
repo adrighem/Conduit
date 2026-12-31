@@ -126,22 +126,78 @@ fn discard_legacy_browser_user_agent(token: &mut StoredToken) {
 #[derive(Debug, Clone)]
 pub struct AppTokenStore;
 
-impl AppTokenStore {
-    pub fn load(&self) -> Result<Option<String>> {
-        let entry = Entry::new(KEYRING_SERVICE, KEYRING_APP_TOKEN_USER)?;
+const APP_RECOVERY: &str = "slack-app-token-backup";
+static TOKEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// Separate the persistence protocol from Secret Service so failures can be
+// exercised without access to the user's real keyring.
+trait AppSecrets {
+    fn read(&self, user: &str) -> Result<Option<String>>;
+    fn write(&self, user: &str, value: &str) -> Result<()>;
+
+    fn verified_write(&self, user: &str, value: &str) -> Result<()> {
+        self.write(user, value)?;
+        anyhow::ensure!(
+            self.read(user)?.as_deref() == Some(value),
+            "App token was not retained"
+        );
+        Ok(())
+    }
+
+    fn restore(&self) -> Result<Option<String>> {
+        // Never interpret a locked keyring or service error as deletion.
+        if let Some(token) = self.read(KEYRING_APP_TOKEN_USER)? {
+            return normalize_app_token(&token).map(Some);
+        }
+        let Some(token) = self.read(APP_RECOVERY)? else {
+            return Ok(None);
+        };
+        let token = normalize_app_token(&token)?;
+        // A read-only keyring shouldn't prevent reconnecting from a good copy.
+        let _ = self.verified_write(KEYRING_APP_TOKEN_USER, &token);
+        Ok(Some(token))
+    }
+
+    fn retain(&self, token: &str) -> Result<()> {
+        let token = normalize_app_token(token)?;
+        // Stage a verified copy before touching the primary. A failed stage
+        // leaves the existing login intact. A failed primary remains retryable.
+        self.verified_write(APP_RECOVERY, &token)?;
+        self.verified_write(KEYRING_APP_TOKEN_USER, &token)?;
+        anyhow::ensure!(
+            self.read(APP_RECOVERY)?.as_deref() == Some(token.as_str()),
+            "Recovery token was not retained"
+        );
+        Ok(())
+    }
+}
+
+impl AppSecrets for AppTokenStore {
+    fn read(&self, user: &str) -> Result<Option<String>> {
+        let entry = Entry::new(KEYRING_SERVICE, user)?;
         match entry.get_password() {
-            Ok(token) => normalize_app_token(&token).map(Some),
+            Ok(token) => Ok(Some(token)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(error).context("failed to read Slack app token from keyring"),
+            Err(_) => Err(anyhow!("Could not read the app token from the keyring")),
         }
     }
 
-    pub fn save(&self, token: &str) -> Result<()> {
-        let token = normalize_app_token(token)?;
-        let entry = Entry::new(KEYRING_SERVICE, KEYRING_APP_TOKEN_USER)?;
-        entry
-            .set_password(&token)
-            .context("failed to save Slack app token to keyring")
+    fn write(&self, user: &str, value: &str) -> Result<()> {
+        Entry::new(KEYRING_SERVICE, user)?
+            .set_password(value)
+            .map_err(|_| anyhow!("Could not save the app token in the keyring"))
+    }
+}
+
+impl AppTokenStore {
+    pub fn load(&self) -> Result<Option<String>> {
+        let _lock = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        self.restore()
+    }
+
+    pub fn save_verified(&self, token: &str) -> Result<()> {
+        let _lock = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        self.retain(token)
     }
 }
 
@@ -152,7 +208,7 @@ pub fn configured_app_token() -> Result<Option<String>> {
     }
 }
 
-fn normalize_app_token(token: &str) -> Result<String> {
+pub(crate) fn normalize_app_token(token: &str) -> Result<String> {
     let token = token.trim();
     if !token.starts_with("xapp-")
         || token.len() <= "xapp-".len()
@@ -874,5 +930,110 @@ mod tests {
         assert!(normalize_app_token("xapp-").is_err());
         assert!(normalize_app_token("xapp-invalid token").is_err());
         assert!(normalize_app_token("  ").is_err());
+    }
+}
+
+#[cfg(test)]
+mod app_token_retention {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    struct Fake {
+        values: RefCell<HashMap<String, String>>,
+        locked: Cell<bool>,
+        drop_write: Cell<Option<&'static str>>,
+    }
+
+    impl AppSecrets for Fake {
+        fn read(&self, user: &str) -> Result<Option<String>> {
+            anyhow::ensure!(!self.locked.get(), "locked");
+            Ok(self.values.borrow().get(user).cloned())
+        }
+        fn write(&self, user: &str, value: &str) -> Result<()> {
+            if Some(user) != self.drop_write.get() {
+                self.values
+                    .borrow_mut()
+                    .insert(user.to_string(), value.to_string());
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn primary_loss_recovers_but_locked_keyrings_are_not_missing() {
+        let store = Fake::default();
+        assert!(store.restore().unwrap().is_none());
+        store.retain("  xapp-synthetic  ").unwrap();
+        store.values.borrow_mut().remove(KEYRING_APP_TOKEN_USER);
+        store.locked.set(true);
+        assert!(store.restore().is_err());
+        assert_eq!(store.values.borrow().len(), 1);
+        store.locked.set(false);
+        assert_eq!(store.restore().unwrap().as_deref(), Some("xapp-synthetic"));
+        assert_eq!(store.values.borrow().len(), 2);
+        store.values.borrow_mut().remove(APP_RECOVERY);
+        assert_eq!(store.restore().unwrap().as_deref(), Some("xapp-synthetic"));
+    }
+
+    #[test]
+    fn failed_replacement_preserves_the_primary_and_allows_retry() {
+        let store = Fake::default();
+        store.retain("xapp-original").unwrap();
+        for failed in [APP_RECOVERY, KEYRING_APP_TOKEN_USER] {
+            store.drop_write.set(Some(failed));
+            assert!(store.retain("xapp-new").is_err());
+            assert_eq!(store.restore().unwrap().as_deref(), Some("xapp-original"));
+        }
+        store.drop_write.set(None);
+        store.retain("xapp-new").unwrap();
+        assert!(store.retain(" ").is_err());
+        assert!(store.retain("xapp-").is_err());
+        assert!(store.values.borrow().values().all(|v| v == "xapp-new"));
+    }
+}
+
+#[cfg(test)]
+mod isolated_keyring {
+    use super::*;
+    struct Sandbox;
+    impl Sandbox {
+        fn entry(user: &str) -> Result<Entry> {
+            Ok(Entry::new(
+                "eu.vanadrighem.conduit.synthetic-test-only",
+                user,
+            )?)
+        }
+    }
+    impl AppSecrets for Sandbox {
+        fn read(&self, user: &str) -> Result<Option<String>> {
+            match Self::entry(user)?.get_password() {
+                Ok(v) => Ok(Some(v)),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        }
+        fn write(&self, user: &str, v: &str) -> Result<()> {
+            Ok(Self::entry(user)?.set_password(v)?)
+        }
+    }
+    #[test]
+    #[ignore = "requires a disposable private Secret Service bus"]
+    fn socket_persistence() -> Result<()> {
+        match std::env::var("CONDUIT_SYNTHETIC_KEYRING_PHASE").as_deref() {
+            Ok("save") => Sandbox.retain("xapp-test-fixture")?,
+            Ok("restart") => {
+                anyhow::ensure!(
+                    Sandbox.read(KEYRING_APP_TOKEN_USER)?.as_deref() == Some("xapp-test-fixture")
+                );
+                Sandbox::entry(KEYRING_APP_TOKEN_USER)?.delete_credential()?;
+                anyhow::ensure!(Sandbox.restore()?.as_deref() == Some("xapp-test-fixture"));
+                anyhow::ensure!(
+                    Sandbox.read(KEYRING_APP_TOKEN_USER)?.as_deref() == Some("xapp-test-fixture")
+                );
+            }
+            _ => anyhow::bail!("requires explicit test phase"),
+        }
+        Ok(())
     }
 }

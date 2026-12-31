@@ -292,6 +292,13 @@ for the full policy.
 
 - OAuth and imported browser-session credentials, plus Socket Mode tokens entered in
   Preferences, are stored through the system Secret Service/keyring.
+  Socket Mode uses two entries under `eu.vanadrighem.conduit`. Each new save
+  verifies `slack-app-token-backup` and `slack-app-token`. If the primary is
+  missing, Conduit reads the recovery entry and attempts to repair the primary.
+  To remove this credential intentionally, quit Conduit and remove **both**
+  entries in your keyring manager. Losing the entire keyring loses both copies.
+  Keep a separate copy in your password manager if you need recovery across
+  devices or after a keyring reset.
 - Workspace metadata, names, statuses, emoji, and message and thread history are
   stored in `state/state.sqlite3` below Conduit's XDG cache directory.
   Downloaded image, media, and attachment data use sibling cache directories.

@@ -118,21 +118,128 @@ fn realtime_preference_presentation(status: RealtimeStatus) -> RealtimePreferenc
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TokenState {
+    Checking,
+    Missing,
+    Stored,
+    Unavailable,
+}
+
+pub(crate) fn protect_token_edit(window: &ConduitWindow) -> bool {
+    if let Some(dialog) = window
+        .visible_dialog()
+        .filter(|d| d.is::<adw::PreferencesDialog>() && !d.can_close())
+    {
+        dialog.close();
+        return true;
+    }
+    false
+}
+
+fn wire_app_token_editor(
+    dialog: &adw::PreferencesDialog,
+    row: &adw::PasswordEntryRow,
+    save: &gtk::Button,
+    group: &adw::PreferencesGroup,
+    stored: Rc<std::cell::Cell<TokenState>>,
+    persist: fn(&str) -> anyhow::Result<()>,
+) {
+    use std::cell::Cell;
+    let closing = Rc::new(Cell::new(false));
+    let weak_dialog = dialog.downgrade();
+    let weak_save = save.downgrade();
+    row.connect_changed(move |row| {
+        let dirty = !row.text().trim().is_empty();
+        if let Some(dialog) = weak_dialog.upgrade() {
+            dialog.set_can_close(!dirty);
+        }
+        if let Some(save) = weak_save.upgrade() {
+            save.set_sensitive(dirty && row.is_sensitive());
+        }
+    });
+    let weak_save = save.downgrade();
+    row.connect_entry_activated(move |_| {
+        if let Some(save) = weak_save.upgrade().filter(|s| s.is_sensitive()) {
+            save.emit_clicked();
+        }
+    });
+    let weak_save = save.downgrade();
+    let close_after_save = closing.clone();
+    let state = stored.clone();
+    dialog.connect_close_attempt(move |dialog| {
+        let Some(save)=weak_save.upgrade() else {return};
+        if !save.is_sensitive() {
+            close_after_save.set(true);
+        } else if state.get()==TokenState::Missing {
+            close_after_save.set(true);
+            save.emit_clicked();
+        } else {
+            dialog.add_toast(adw::Toast::new("Use Save and verify to replace the token, or clear the field to discard your input."));
+        }
+    });
+    let weak_dialog = dialog.downgrade();
+    let weak_row = row.downgrade();
+    let weak_group = group.downgrade();
+    save.connect_clicked(move |button| {
+        let (Some(row),Some(dialog),Some(group))=(weak_row.upgrade(),weak_dialog.upgrade(),weak_group.upgrade()) else {return};
+        if !button.is_sensitive() {return}
+        let Ok(token)=crate::auth::normalize_app_token(row.text().as_str()) else {
+            closing.set(false);
+            dialog.add_toast(adw::Toast::new("Enter the full xapp- token or clear the field to discard it."));
+            return;
+        };
+        row.set_sensitive(false);
+        button.set_sensitive(false);
+        group.set_description(Some("Saving and checking both keyring entries…"));
+        let button=button.clone();
+        let state=stored.clone();
+        let closing=closing.clone();
+        glib::spawn_future_local(async move {
+            let result=gio::spawn_blocking(move ||persist(&token)).await;
+            row.set_sensitive(true);
+            if matches!(result,Ok(Ok(()))) {
+                state.set(TokenState::Stored);
+                row.set_text("");
+                let message="Saved and verified in the login keyring. Restart Conduit to use this token.";
+                group.set_description(Some(message));
+                if closing.replace(false) {
+                    dialog.close();
+                } else {
+                    dialog.add_toast(adw::Toast::new(message));
+                }
+            } else {
+                closing.set(false);
+                button.set_sensitive(true);
+                let message="Save not verified. Your input is still here. Unlock the keyring and try again.";
+                group.set_description(Some(message));
+                dialog.add_toast(adw::Toast::new(message));
+            }
+        });
+    });
+}
+
 fn realtime_group_description(
     status: RealtimeStatus,
     configured_by_environment: bool,
-    stored_token: bool,
+    stored_token: TokenState,
 ) -> &'static str {
     if status.transport == Some(RealtimeTransport::BrowserSession) {
         "Uses the imported Slack browser session; no app token is needed."
-    } else if status.phase == RealtimePhase::ConfigurationError {
+    } else if stored_token == TokenState::Unavailable
+        || status.phase == RealtimePhase::ConfigurationError
+    {
         "Socket Mode configuration could not be loaded. Check the app token and keyring."
     } else if configured_by_environment {
         "Socket Mode is configured by the desktop environment."
-    } else if stored_token {
-        "Socket Mode is configured. Enter a new xapp- token to replace it."
+    } else if stored_token == TokenState::Checking {
+        "Checking the login keyring…"
+    } else if stored_token == TokenState::Stored && status.phase == RealtimePhase::NotConfigured {
+        "App token saved in the keyring. Restart Conduit to connect."
+    } else if stored_token == TokenState::Stored {
+        "App token stored. To replace it, enter a new xapp- token and select Save and verify."
     } else {
-        "Enter an xapp- token with connections:write, then restart Conduit."
+        "Enable Socket Mode in your Slack app. Subscribe on behalf of users to message.channels, message.groups, message.im and message.mpim. Enter an xapp- token with connections:write, click Save and verify, then restart Conduit."
     }
 }
 
@@ -147,7 +254,7 @@ struct RealtimePreferenceWidgets<'a> {
 #[derive(Debug, Clone, Copy)]
 struct RealtimePreferenceConfiguration {
     configured_by_environment: bool,
-    stored_token: bool,
+    stored_token: TokenState,
 }
 
 fn update_realtime_preferences(
@@ -805,7 +912,18 @@ impl ConduitApplication {
 
     fn setup_gactions(&self) {
         let quit_action = gio::ActionEntry::builder("quit")
-            .activate(move |app: &Self, _, _| app.quit())
+            .activate(move |app: &Self, _, _| {
+                for window in app
+                    .windows()
+                    .iter()
+                    .filter_map(|w| w.downcast_ref::<ConduitWindow>())
+                {
+                    if protect_token_edit(window) {
+                        return;
+                    }
+                }
+                app.quit()
+            })
             .build();
         let shortcuts_action = gio::ActionEntry::builder("shortcuts")
             .activate(move |app: &Self, _, _| app.show_shortcuts())
@@ -1050,13 +1168,16 @@ impl ConduitApplication {
 
         let realtime_row = adw::PasswordEntryRow::builder()
             .title("Socket Mode app token")
-            .show_apply_button(true)
             .build();
         let configured_by_environment = config::slack_app_token().is_some();
         realtime_row.set_sensitive(!configured_by_environment);
-        let stored_token = (window.realtime_status().transport
-            != Some(RealtimeTransport::BrowserSession))
-            && AppTokenStore.load().ok().flatten().is_some();
+        let save_token = gtk::Button::with_label("Save and verify");
+        save_token.set_valign(gtk::Align::Center);
+        save_token.add_css_class("suggested-action");
+        save_token.set_sensitive(false);
+        save_token.set_visible(!configured_by_environment);
+        realtime_row.add_suffix(&save_token);
+        let stored_token = Rc::new(std::cell::Cell::new(TokenState::Checking));
         let realtime_status_row = adw::ActionRow::builder().title("Connection").build();
         let realtime_status_label = gtk::Label::new(None);
         realtime_status_label.set_valign(gtk::Align::Center);
@@ -1072,21 +1193,6 @@ impl ConduitApplication {
             .build();
         realtime_group.add(&realtime_status_row);
         realtime_group.add(&realtime_row);
-        update_realtime_preferences(
-            &window,
-            RealtimePreferenceWidgets {
-                group: &realtime_group,
-                status_row: &realtime_status_row,
-                status_label: &realtime_status_label,
-                status_icon: &realtime_status_icon,
-                app_token_row: &realtime_row,
-            },
-            RealtimePreferenceConfiguration {
-                configured_by_environment,
-                stored_token,
-            },
-        );
-
         let sign_out_row = adw::ActionRow::builder()
             .title("Sign out")
             .subtitle("Remove the stored Slack session from this device.")
@@ -1109,29 +1215,50 @@ impl ConduitApplication {
         let dialog = adw::PreferencesDialog::builder()
             .title("Preferences")
             .build();
-        let realtime_group_for_status = realtime_group.clone();
-        let realtime_status_row_for_status = realtime_status_row.clone();
-        let realtime_status_label_for_status = realtime_status_label.clone();
-        let realtime_status_icon_for_status = realtime_status_icon.clone();
-        let realtime_row_for_status = realtime_row.clone();
-        let status_handler = Rc::new(RefCell::new(Some(window.connect_realtime_status_changed(
-            move |window| {
-                update_realtime_preferences(
-                    window,
-                    RealtimePreferenceWidgets {
-                        group: &realtime_group_for_status,
-                        status_row: &realtime_status_row_for_status,
-                        status_label: &realtime_status_label_for_status,
-                        status_icon: &realtime_status_icon_for_status,
-                        app_token_row: &realtime_row_for_status,
-                    },
-                    RealtimePreferenceConfiguration {
-                        configured_by_environment,
-                        stored_token,
-                    },
-                );
-            },
-        ))));
+        let state = stored_token.clone();
+        let group = realtime_group.clone();
+        let entry = realtime_row.clone();
+        let refresh = Rc::new(move |window: &ConduitWindow| {
+            update_realtime_preferences(
+                window,
+                RealtimePreferenceWidgets {
+                    group: &group,
+                    status_row: &realtime_status_row,
+                    status_label: &realtime_status_label,
+                    status_icon: &realtime_status_icon,
+                    app_token_row: &entry,
+                },
+                RealtimePreferenceConfiguration {
+                    configured_by_environment,
+                    stored_token: state.get(),
+                },
+            );
+        });
+        refresh(&window);
+        let on_status = refresh.clone();
+        let status_handler = Rc::new(RefCell::new(Some(
+            window.connect_realtime_status_changed(move |window| on_status(window)),
+        )));
+        if !configured_by_environment
+            && window.realtime_status().transport != Some(RealtimeTransport::BrowserSession)
+        {
+            let state = stored_token.clone();
+            let weak = window.downgrade();
+            glib::spawn_future_local(async move {
+                let result =
+                    gio::spawn_blocking(|| AppTokenStore.load().map(|value| value.is_some())).await;
+                if state.get() == TokenState::Checking {
+                    state.set(match result {
+                        Ok(Ok(true)) => TokenState::Stored,
+                        Ok(Ok(false)) => TokenState::Missing,
+                        _ => TokenState::Unavailable,
+                    });
+                    if let Some(window) = weak.upgrade() {
+                        refresh(&window);
+                    }
+                }
+            });
+        }
         let weak_status_window = window.downgrade();
         let status_handler_on_close = Rc::clone(&status_handler);
         dialog.connect_closed(move |_| {
@@ -1142,27 +1269,21 @@ impl ConduitApplication {
                 window.disconnect(handler);
             }
         });
-        let weak_dialog = dialog.downgrade();
-        realtime_row.connect_apply(move |row| {
-            let result = AppTokenStore.save(row.text().as_str());
-            let Some(dialog) = weak_dialog.upgrade() else {
-                return;
-            };
-            match result {
-                Ok(()) => {
-                    row.set_text("");
-                    dialog.add_toast(adw::Toast::new(
-                        "App token saved. Restart Conduit to enable realtime updates.",
-                    ));
-                }
-                Err(error) => dialog.add_toast(adw::Toast::new(&error.to_string())),
-            }
-        });
+        wire_app_token_editor(
+            &dialog,
+            &realtime_row,
+            &save_token,
+            &realtime_group,
+            stored_token,
+            |token| AppTokenStore.save_verified(token),
+        );
         let weak_dialog = dialog.downgrade();
         let weak_window = window.downgrade();
         sign_out_button.connect_clicked(move |_| {
             if let Some(dialog) = weak_dialog.upgrade() {
-                dialog.close();
+                if !dialog.close() {
+                    return;
+                }
             }
             if let Some(window) = weak_window.upgrade() {
                 let _ = gtk::prelude::WidgetExt::activate_action(&window, "win.sign-out", None);
@@ -1265,10 +1386,12 @@ mod tests {
             realtime_preference_presentation(RealtimeStatus::online(RealtimeTransport::SocketMode))
                 .show_app_token_row
         );
-        assert!(
-            realtime_group_description(RealtimeStatus::configuration_error(), true, false)
-                .contains("could not be loaded")
-        );
+        assert!(realtime_group_description(
+            RealtimeStatus::configuration_error(),
+            true,
+            TokenState::Unavailable
+        )
+        .contains("could not be loaded"));
     }
 
     #[test]
@@ -1371,5 +1494,71 @@ mod tests {
             command_line_slack_uris(arguments).len(),
             MAX_EXTERNAL_SLACK_URIS
         );
+    }
+}
+
+#[cfg(test)]
+mod graphical {
+    use super::*;
+    use crate::timeline::tests::{pump_until, run_gtk_test};
+    use std::cell::Cell;
+    #[test]
+    fn app_token_editor_guards_closing_and_failed_writes() {
+        run_gtk_test(|| {
+            adw::init().unwrap();
+            let window = adw::Window::new();
+            window.present();
+            for fail in [true, false] {
+                let dialog = adw::PreferencesDialog::builder().build();
+                let page = adw::PreferencesPage::new();
+                let group = adw::PreferencesGroup::new();
+                let row = adw::PasswordEntryRow::new();
+                let save = gtk::Button::with_label("Save and verify");
+                row.add_suffix(&save);
+                group.add(&row);
+                page.add(&group);
+                dialog.add(&page);
+                let state = Rc::new(Cell::new(TokenState::Missing));
+                wire_app_token_editor(
+                    &dialog,
+                    &row,
+                    &save,
+                    &group,
+                    state.clone(),
+                    if fail {
+                        |_| anyhow::bail!("locked")
+                    } else {
+                        |v| {
+                            anyhow::ensure!(v == "xapp-synthetic", "unexpected input");
+                            Ok(())
+                        }
+                    },
+                );
+                dialog.present(Some(&window));
+                pump_until(2000, || row.is_mapped());
+                row.set_text("xapp-synthetic");
+                assert!(!dialog.can_close());
+                if fail {
+                    row.emit_by_name::<()>("entry-activated", &[]);
+                } else {
+                    dialog.close();
+                }
+                assert!(!row.is_sensitive());
+                pump_until(3000, || row.is_sensitive());
+                if fail {
+                    assert!(!dialog.can_close());
+                    assert!(save.is_sensitive());
+                    assert_eq!(row.text().as_str(), "xapp-synthetic");
+                    row.set_text("");
+                    assert!(dialog.can_close());
+                    dialog.force_close();
+                } else {
+                    assert_eq!(state.get(), TokenState::Stored);
+                    assert!(row.text().is_empty());
+                    assert!(dialog.can_close());
+                }
+            }
+            window.destroy();
+        });
     }
 }

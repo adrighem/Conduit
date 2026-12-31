@@ -5150,6 +5150,9 @@ impl ConduitWindow {
         });
         self.add_controller(edit_cancel_controller);
         self.connect_close_request(|window| {
+            if crate::application::protect_token_edit(window) {
+                return glib::Propagation::Stop;
+            }
             if window.message_edit_submission_pending() {
                 window.set_status(&gettext("Wait for the edited message to finish saving."));
                 return glib::Propagation::Stop;
