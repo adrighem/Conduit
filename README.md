@@ -313,6 +313,48 @@ for the full policy.
 - Huddle media, portal sessions, SDP, ICE candidates, and TURN credentials are
   ephemeral and are not written to Conduit's cache or settings.
 
+### Catch up on unread priorities
+
+Click **Catch up** beside workspace search. Expand **Review text before
+sending** to see the excerpt. Choose a trusted Chat Completions server
+as described below. Ask a specific question or leave it blank for a
+briefing on possible emergencies, requests waiting on you, and updates.
+Numbered buttons below the answer open the original messages. Generating
+the briefing leaves unread markers alone. Opening a conversation follows
+Conduit's usual read behavior.
+
+The snapshot includes up to 40 loaded unread messages from channels,
+DMs and mentions, capped at 16,000 bytes including labels. Incident terms,
+direct mentions, DMs and notification preferences influence selection.
+Conduit skips your posts and reactions. Slack message text may contain
+identifiers and private information across multiple conversations.
+
+This is an on-demand snapshot. Unloaded history and thread replies can
+be missing, and the model may misjudge urgency. Keep normal alerts enabled.
+
+### Ask AI about a thread
+
+Open a thread and click **Ask AI**. Enter the model identifier and the
+OpenAI-compatible base URL, such as `http://127.0.0.1:11434/v1`. A full
+Chat Completions URL also works. The server must already be running and
+serve that model. Use HTTPS for remote servers.
+
+Leave the question blank for a summary with decisions, open questions and
+action items, or enter a question. Conduit remembers the URL and model.
+The optional API key is used for one request. Never put credentials in the
+URL. No model is downloaded and there is no automatic cloud fallback.
+
+**What leaves Conduit** — When you confirm, the chosen server receives
+the question and up to the first 100 loaded, nonempty thread messages
+(16,000 bytes of text total). This can be a partial thread. Author IDs
+are replaced with participant labels, but message text may itself contain
+names, IDs, links and sensitive material. Use a server you trust. It may
+log or forward requests. No attachments or Slack credentials are added.
+
+Answers are displayed as selectable text. Verify them before acting.
+Conduit does not post the answers to Slack. Closing the result hides it
+and an already submitted request can still finish.
+
 General `--debug` output can contain private workspace metadata such as channel names,
 user IDs, timestamps, and unread counts. `--debug-auth` omits tokens, authorization
 codes, OAuth state, and PKCE values, but can include client, scope, workspace, and

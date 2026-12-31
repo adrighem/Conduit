@@ -234,6 +234,20 @@ impl AttentionPolicy {
         }
     }
 
+    /// Match both preference groups with one normalization pass.
+    pub(crate) fn configured_matches(&self, text: &str) -> (bool, bool) {
+        if self.names_and_aliases.is_empty() && self.keywords.is_empty() {
+            return (false, false);
+        }
+        let text = normalize_text(text);
+        let matches = |terms: &[String]| {
+            terms
+                .iter()
+                .any(|term| contains_configured_term(&text, term))
+        };
+        (matches(&self.names_and_aliases), matches(&self.keywords))
+    }
+
     pub(crate) fn decide(&self, candidate: AttentionCandidate<'_>) -> AttentionDecision {
         if is_membership_lifecycle_subtype(candidate.subtype) {
             return AttentionDecision {
@@ -266,7 +280,7 @@ impl AttentionPolicy {
             };
         }
 
-        let normalized_text = normalize_text(candidate.text);
+        let (name_matches, keyword_matches) = self.configured_matches(candidate.text);
         let mut reasons = Vec::new();
         if matches!(
             candidate.conversation,
@@ -280,18 +294,10 @@ impl AttentionPolicy {
         if contains_broadcast_mention(candidate.text) {
             reasons.push(AttentionReason::BroadcastMention);
         }
-        if self
-            .names_and_aliases
-            .iter()
-            .any(|term| contains_configured_term(&normalized_text, term))
-        {
+        if name_matches {
             reasons.push(AttentionReason::NameOrAlias);
         }
-        if self
-            .keywords
-            .iter()
-            .any(|term| contains_configured_term(&normalized_text, term))
-        {
+        if keyword_matches {
             reasons.push(AttentionReason::KeywordOrPhrase);
         }
         if candidate.thread_relationship.is_relevant() {

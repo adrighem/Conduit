@@ -15,6 +15,7 @@ src/channel_details_dialog/mod.rs
 src/channel_details_dialog/settings.rs
 src/day_label.rs
 src/emoji_picker_window.rs
+src/local_ai.rs
 src/message_timestamp.rs
 src/picker_views.rs
 src/profile_dialog/mod.rs
@@ -32,5 +33,6 @@ src/timeline_message_widget.rs
 src/timeline/quick_actions.rs
 src/window.rs
 src/window/canvas_tabs.rs
+src/window/catch_up.rs
 src/window/media_save.rs
 src/window.ui

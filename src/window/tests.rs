@@ -5247,6 +5247,124 @@ pub(super) mod graphical {
     }
 
     #[test]
+    fn perf_guard_benchmark_catch_up_snapshot() {
+        run_gtk_test(|| {
+            crate::http_client::ensure_tls_crypto_provider();
+            ensure_test_window_resources();
+            let _ = adw::init();
+            sourceview5::init();
+            let window = glib::Object::new::<ConduitWindow>();
+            window.present();
+            let imp = window.imp();
+            *imp.current_user_id.borrow_mut() = Some("U1".into());
+            for n in 0..50 {
+                let id = format!("C{n}");
+                imp.workspace.read_states.borrow_mut().upsert(
+                    &id,
+                    crate::unread_ledger::ConversationReadState {
+                        last_read: Some("1.0".into()),
+                        server_has_unreads: true,
+                        ..Default::default()
+                    },
+                );
+                let messages = (2..202)
+                    .map(|t| SlackMessage {
+                        ts: format!("{t}.0"),
+                        user: Some("U2".into()),
+                        text: Some(format!("Update {n} {t} {}", "test data ".repeat(32))),
+                        ..Default::default()
+                    })
+                    .collect();
+                imp.workspace
+                    .view
+                    .borrow_mut()
+                    .apply_history(&id, messages, false, None, false, true);
+            }
+            let start = std::time::Instant::now();
+            imp.catch_up_button.emit_clicked();
+            let callback = start.elapsed();
+            assert!(!imp.catch_up_button.is_sensitive());
+            crate::timeline::tests::pump_until(15000, || window.visible_dialog().is_some());
+            eprintln!("BENCH callback={callback:?} ready={:?}", start.elapsed());
+            window.visible_dialog().unwrap().force_close();
+            window.close();
+        });
+    }
+    #[test]
+    fn catch_up_previews_unread_activity_without_marking_it_read() {
+        run_gtk_test(|| {
+            crate::http_client::ensure_tls_crypto_provider();
+            ensure_test_window_resources();
+            let _ = adw::init();
+            sourceview5::init();
+            let window = glib::Object::new::<ConduitWindow>();
+            window.present();
+            let imp = window.imp();
+            *imp.current_user_id.borrow_mut() = Some("U1".into());
+            let state = crate::unread_ledger::ConversationReadState {
+                last_read: Some("1.0".into()),
+                server_has_unreads: true,
+                ..Default::default()
+            };
+            imp.workspace
+                .read_states
+                .borrow_mut()
+                .upsert("C1", state.clone());
+            let mut item = crate::activity::ActivityItem::new(
+                "C1",
+                "2.0",
+                crate::activity::ActivityKind::Mention {
+                    broadcast: false,
+                    group: None,
+                },
+                "2.0",
+            )
+            .with_text("<@U1> please check the outage");
+            item.author_id = Some("U2".into());
+            imp.workspace.activity.borrow_mut().merge([item]);
+            imp.catch_up_button.emit_clicked();
+            crate::timeline::tests::pump_until(3000, || window.visible_dialog().is_some());
+            let dialog = window
+                .visible_dialog()
+                .unwrap()
+                .downcast::<adw::AlertDialog>()
+                .unwrap();
+            assert!(dialog.extra_child().is_some());
+            assert_eq!(
+                dialog.heading().unwrap().as_str(),
+                gettext("Unread catch-up")
+            );
+            assert_eq!(imp.workspace.read_states.borrow().get("C1"), Some(&state));
+            dialog.force_close();
+            window.close();
+        });
+    }
+
+    #[test]
+    fn thread_ai_opens_with_an_explicit_action() {
+        run_gtk_test(|| {
+            crate::http_client::ensure_tls_crypto_provider();
+            ensure_test_window_resources();
+            let _ = adw::init();
+            sourceview5::init();
+            let window = glib::Object::new::<ConduitWindow>();
+            window.present();
+            window.imp().summarize_thread_button.emit_clicked();
+            let dialog = window
+                .visible_dialog()
+                .unwrap()
+                .downcast::<adw::AlertDialog>()
+                .unwrap();
+            assert_eq!(
+                dialog.heading().unwrap().as_str(),
+                gettext("Ask about this thread")
+            );
+            dialog.force_close();
+            window.close();
+        });
+    }
+
+    #[test]
     fn conversation_view_stack_opens_on_messages_with_the_tab_bar_hidden() {
         run_gtk_test(|| {
             crate::http_client::ensure_tls_crypto_provider();

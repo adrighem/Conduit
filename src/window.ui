@@ -620,6 +620,12 @@
                                       </object>
                                     </property>
                                     <child type="end">
+                                      <object class="GtkButton" id="catch_up_button">
+                                        <property name="label" translatable="yes">Catch up</property>
+                                        <property name="tooltip-text" translatable="yes">Review unread priorities with AI</property>
+                                      </object>
+                                    </child>
+                                    <child type="end">
                                       <object class="GtkToggleButton" id="message_search_button">
                                         <property name="icon-name">system-search-symbolic</property>
                                         <property name="tooltip-text" translatable="yes">Search Workspace Messages</property>
@@ -1124,6 +1130,12 @@
                                         <property name="title" translatable="yes">Thread</property>
                                       </object>
                                     </property>
+                                    <child type="end">
+                                      <object class="GtkButton" id="summarize_thread_button">
+                                        <property name="label" translatable="yes">Ask AI</property>
+                                        <property name="tooltip-text" translatable="yes">Summarize or ask about loaded thread messages</property>
+                                      </object>
+                                    </child>
                                     <child type="start">
                                       <object class="GtkButton" id="close_thread_button">
                                         <property name="icon-name">go-previous-symbolic</property>
