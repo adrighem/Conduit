@@ -1102,6 +1102,19 @@ impl ConduitApplication {
             .title("Preferences")
             .icon_name("view-list-symbolic")
             .build();
+        let reading = adw::PreferencesGroup::builder()
+            .title(gettext("Reading"))
+            .build();
+        let copy=adw::SwitchRow::builder()
+            .title(gettext("Copy on selection"))
+            .subtitle(gettext("Copy selected read-only text to the clipboard. Clipboard managers may keep private messages."))
+            .build();
+        settings
+            .bind(config::COPY_ON_SELECTION, &copy, "active")
+            .build();
+        reading.add(&copy);
+
+        page.add(&reading);
         page.add(&notifications_group);
         page.add(&realtime_group);
         page.add(&account_group);

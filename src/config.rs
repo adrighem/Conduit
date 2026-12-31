@@ -1,3 +1,4 @@
+pub const COPY_ON_SELECTION: &str = "copy-on-selection";
 use std::path::PathBuf;
 
 pub const APPLICATION_ID: &str = "eu.vanadrighem.conduit";
