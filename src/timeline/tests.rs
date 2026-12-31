@@ -3135,6 +3135,19 @@ mod graphical {
                     &test_context(),
                     &state,
                 );
+                // Both channel and thread views must allow the first reaction
+                // even when a wrapped message leaves only the compact toolbar.
+                crate::timeline::view::set_compact_bar(quick_bar.upcast_ref(), true);
+                let visible = quick_bar
+                    .observe_children()
+                    .into_iter()
+                    .filter_map(|obj| obj.ok()?.downcast::<gtk::Widget>().ok())
+                    .filter(|item| item.get_visible())
+                    .collect::<Vec<_>>();
+                assert_eq!(visible.len(), 2);
+                assert!(visible[0].has_css_class("quick-add-reaction"));
+                assert!(visible[1].is::<gtk::MenuButton>());
+                crate::timeline::view::set_compact_bar(quick_bar.upcast_ref(), false);
                 assert!(
                     !quick_bar
                         .observe_children()
@@ -3156,6 +3169,21 @@ mod graphical {
                     .collect::<Vec<_>>()
             };
 
+            for surface in [true, false] {
+                let labels = overflow_labels(surface);
+                for label in [
+                    "Reply in thread",
+                    "Quote in composer",
+                    "Add reaction…",
+                    "Forward message…",
+                    "Open in Slack",
+                    "Copy link",
+                    "Copy message",
+                    "Copy with details",
+                ] {
+                    assert!(labels.iter().any(|l| l == label), "missing {label}");
+                }
+            }
             assert!(overflow_labels(true).contains(&"Mark unread".to_string()));
             assert!(!overflow_labels(false).contains(&"Mark unread".to_string()));
         });
@@ -3328,6 +3356,51 @@ mod graphical {
             );
 
             window.destroy();
+        });
+    }
+
+    #[test]
+    fn tall_message_actions_survive_scrolling_inside_a_narrow_timeline() {
+        run_gtk_test(|| {
+            let view = NativeTimelineView::new();
+            let window = gtk::Window::new();
+            window.set_default_size(360, 400);
+            window.set_child(Some(view.widget()));
+            present_and_wait_for_layout(&window);
+            let msg = std::sync::Arc::new(SlackMessage {
+                ts: "1700000000.000100".into(),
+                user: Some("U123".into()),
+                text: Some("a line of long wrapped message text ".repeat(200)),
+                ..Default::default()
+            });
+            view.set_messages(&[msg], &test_context(), None);
+            pump(250);
+            let adj = view.scrolled_window.vadjustment();
+            pump_until(3000, || adj.upper() > 3. * adj.page_size());
+            assert!(adj.upper() > 3. * adj.page_size());
+            let row = bound_row_widgets(&view).pop().unwrap().1;
+            let motion = row
+                .observe_controllers()
+                .into_iter()
+                .find_map(|c| c.ok()?.downcast::<gtk::EventControllerMotion>().ok())
+                .unwrap();
+            motion.emit_by_name::<()>("enter", &[&10f64, &10f64]);
+            pump(200);
+            adj.set_value(adj.upper() / 2.);
+            pump(250);
+            let root = view.widget().upcast_ref::<Widget>();
+            let picker = find_descendant(root, &|w| w.has_css_class("quick-add-reaction")).unwrap();
+            let menu = picker.parent().unwrap().last_child().unwrap();
+            for control in [picker, menu] {
+                assert!(control.is_mapped());
+                let b = control.compute_bounds(root).unwrap();
+                assert!(
+                    b.x() >= 0. && b.x() + b.width() <= root.width() as f32,
+                    "{b:?}"
+                );
+                assert!(b.y() >= 0. && b.y() + b.height() <= root.height() as f32);
+            }
+            window.close();
         });
     }
 

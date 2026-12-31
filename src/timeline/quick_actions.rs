@@ -129,6 +129,7 @@ fn build_quick_bar(
     if let Some(popover) = existing_popover {
         popover.popdown();
     }
+    quick_bar.remove_css_class("compact-actions");
     while let Some(child) = quick_bar.first_child() {
         quick_bar.remove(&child);
     }
@@ -173,20 +174,16 @@ fn build_quick_bar(
     )));
     add_btn.add_css_class("flat");
     add_btn.add_css_class("circular");
+    add_btn.add_css_class("quick-add-reaction");
     add_btn.set_tooltip_text(Some("Add reaction..."));
-    {
+    let pick_reaction = {
         let custom_emojis = context.custom_emojis.clone();
-        let target = target.clone();
         let on_action = on_action.clone();
-        let weak_add_btn = add_btn.downgrade();
-        add_btn.connect_clicked(move |_| {
-            let Some(btn) = weak_add_btn.upgrade() else {
-                return;
-            };
+        let anchor = add_btn.downgrade();
+        move |ts: String| {
+            let Some(btn) = anchor.upgrade() else { return };
             let on_action = on_action.clone();
-            // The picker outlives the hover: react to the message it opened for.
-            let ts = target.borrow().clone();
-            let picker = crate::emoji_picker_window::EmojiPickerWindow::new(
+            crate::emoji_picker_window::EmojiPickerWindow::new(
                 &btn,
                 &custom_emojis,
                 move |selected_name| {
@@ -202,9 +199,14 @@ fn build_quick_bar(
                         );
                     }
                 },
-            );
-            picker.present();
-        });
+            )
+            .present();
+        }
+    };
+    {
+        let pick = pick_reaction.clone();
+        let target = target.clone();
+        add_btn.connect_clicked(move |_| pick(target.borrow().clone()));
     }
     quick_bar.append(&add_btn);
 

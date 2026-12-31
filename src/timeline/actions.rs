@@ -103,6 +103,7 @@ impl OwnMessageActions {
 pub enum HoverEvent {
     Enter {
         row: Widget,
+        bubble: Widget,
         ts: String,
         own: OwnMessageActions,
     },
@@ -112,5 +113,6 @@ pub enum HoverEvent {
 #[derive(Clone, Debug)]
 pub struct HoveredMessage {
     pub row: Widget,
+    pub bubble: Widget,
     pub ts: String,
 }

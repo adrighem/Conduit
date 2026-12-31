@@ -834,6 +834,22 @@ pub(crate) fn build_timeline_message_widget_with_root(
     columns.add_css_class("timeline-message-columns");
     let body_box = Box::new(Orientation::Vertical, 4);
     body_box.set_hexpand(true);
+    let own = context
+        .current_user_id
+        .as_deref()
+        .is_some_and(|id| context.display_user_id(message) == Some(id));
+    body_box.add_css_class("chat-bubble");
+    if own {
+        body_box.add_css_class("outgoing");
+    }
+    body_box.set_halign(if own {
+        gtk::Align::End
+    } else {
+        gtk::Align::Start
+    });
+    if own {
+        columns.set_halign(gtk::Align::End);
+    }
 
     if show_header {
         let header_box = Box::new(Orientation::Horizontal, 8);
@@ -944,6 +960,14 @@ pub(crate) fn build_timeline_message_widget_with_root(
     let row_box = wrap_with_unread_separator_if_needed(root_box, &message.ts, context);
 
     if let Some(cb) = on_hover {
+        // Leave room for both the reaction picker and overflow on wrapped rows. Applying this
+        // once at bind time avoids moving the text as the pointer crosses it.
+        if own {
+            columns.set_margin_start(86);
+        } else {
+            columns.set_margin_end(86);
+        }
+        let bubble = body_box.clone().upcast::<gtk::Widget>();
         let motion = gtk::EventControllerMotion::new();
         let cb_enter = cb.clone();
         let ts = message.ts.clone();
@@ -955,6 +979,7 @@ pub(crate) fn build_timeline_message_widget_with_root(
             };
             cb_enter(HoverEvent::Enter {
                 row,
+                bubble: bubble.clone(),
                 ts: ts.clone(),
                 own,
             });

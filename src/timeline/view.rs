@@ -379,6 +379,40 @@ pub(super) fn popdown_current_popover(current_popover: &RefCell<Option<gtk::Popo
     }
 }
 
+// The free interval is on the outside of the avatar for outgoing
+// messages, or beyond the bubble for incoming messages. Keep the menu
+// button nearest the bubble when the full toolbar collapses.
+fn action_lane(width: i32, left: f32, right: f32, before: bool) -> (i32, i32) {
+    if before {
+        (4, left.floor() as i32 - 6)
+    } else {
+        (right.ceil() as i32 + 6, width - 8)
+    }
+}
+
+pub(super) fn set_compact_bar(bar: &Widget, compact: bool) {
+    if compact {
+        bar.add_css_class("compact-actions");
+    } else {
+        bar.remove_css_class("compact-actions");
+    }
+    let mut child = bar.first_child();
+    while let Some(button) = child {
+        child = button.next_sibling();
+        let essential =
+            button.is::<gtk::MenuButton>() || button.has_css_class("quick-add-reaction");
+        button.set_visible(!compact || essential);
+    }
+}
+
+#[test]
+fn quick_bar_lane_keeps_a_gap_on_both_sides() {
+    assert_eq!(action_lane(640, 301.4, 622.0, true), (4, 295));
+    assert_eq!(action_lane(640, 10.0, 245.2, false), (252, 632));
+    let (start, end) = action_lane(320, 12.0, 268.0, false);
+    assert!((34..250).contains(&(end - start)));
+}
+
 fn schedule_quick_bar_hide(
     source: &'static str,
     hover_generation: &Rc<Cell<u64>>,
@@ -646,7 +680,12 @@ impl NativeTimelineView {
             let on_action_for_hover = on_action.clone();
             let read_mark_target = read_mark_target.clone();
             Rc::new(move |event| match event {
-                HoverEvent::Enter { row, ts, own } => {
+                HoverEvent::Enter {
+                    row,
+                    bubble,
+                    ts,
+                    own,
+                } => {
                     hover_generation.set(hover_generation.get().wrapping_add(1));
                     // Overlay/hit-test boundary jitter right at the bar's own
                     // edge (e.g. over the overflow button) can fire a spurious
@@ -667,7 +706,7 @@ impl NativeTimelineView {
                         ),
                     );
                     if already_showing_this_message {
-                        *hovered.borrow_mut() = Some(HoveredMessage { row, ts });
+                        *hovered.borrow_mut() = Some(HoveredMessage { row, bubble, ts });
                         return;
                     }
                     // Pop down any popover open for a previous row before
@@ -676,6 +715,7 @@ impl NativeTimelineView {
                     popdown_current_popover(&current_popover);
                     *hovered.borrow_mut() = Some(HoveredMessage {
                         row,
+                        bubble,
                         ts: ts.clone(),
                     });
                     if let Some(ctx) = context_for_hover.borrow().as_ref() {
@@ -1056,17 +1096,28 @@ impl NativeTimelineView {
 
         {
             let hovered = hovered.clone();
-            let hover_generation = hover_generation.clone();
             let current_popover = current_popover.clone();
+            let overlay = overlay.downgrade();
+            let bar_motion = bar_motion.clone();
             let quick_bar_weak = quick_bar.downgrade();
             scrolled_window
                 .vadjustment()
                 .connect_value_changed(move |_| {
-                    hover_generation.set(hover_generation.get().wrapping_add(1));
+                    if hovered.borrow().is_none() {
+                        return;
+                    }
                     popdown_current_popover(&current_popover);
-                    *hovered.borrow_mut() = None;
-                    if let Some(bar) = quick_bar_weak.upgrade() {
-                        bar.set_visible(false);
+                    // A tall row can stay under the pointer for several pages.
+                    // GTK sends no new enter until we cross a row boundary.
+                    // Leave and unbind own cleanup, except when scrolling over
+                    // the floating bar itself, which masks the row underneath.
+                    if bar_motion.contains_pointer() {
+                        *hovered.borrow_mut() = None;
+                        if let Some(bar) = quick_bar_weak.upgrade() {
+                            bar.set_visible(false);
+                        }
+                    } else if let Some(overlay) = overlay.upgrade() {
+                        overlay.queue_allocate();
                     }
                 });
         }
@@ -1361,28 +1412,56 @@ impl NativeTimelineView {
         {
             let hovered = hovered.clone();
             let quick_bar_for_position = quick_bar.clone().upcast::<Widget>();
+            let full_width = Cell::new(0);
+            let pending = Rc::new(Cell::new(false));
             overlay.connect_get_child_position(move |ov, widget| {
                 if *widget != quick_bar_for_position {
                     return None;
                 }
                 let hovered_ref = hovered.borrow();
                 let hovered = hovered_ref.as_ref()?;
-                let bounds = hovered.row.compute_bounds(ov)?;
-                let (_, bar_w, _, _) = widget.measure(gtk::Orientation::Horizontal, -1);
-                let (_, bar_h, _, _) = widget.measure(gtk::Orientation::Vertical, -1);
-                let overlay_width = ov.width();
-                let max_x = (overlay_width - bar_w).max(0) as f32;
-                let max_y = (ov.height() - bar_h).max(0) as f32;
-                let x = (bounds.x() + bounds.width() - bar_w as f32 - 8.0)
-                    .max(4.0)
-                    .min(max_x.max(4.0));
-                let y = bounds.y().max(0.0).min(max_y);
-                Some(gtk::gdk::Rectangle::new(
-                    x.round() as i32,
-                    y.round() as i32,
-                    bar_w,
-                    bar_h,
-                ))
+                let bubble = &hovered.bubble;
+                let outgoing = bubble.has_css_class("outgoing");
+                let before = outgoing != (bubble.direction() == gtk::TextDirection::Rtl);
+                let anchor = if outgoing {
+                    bubble.parent()?
+                } else {
+                    bubble.clone()
+                };
+                let bounds = anchor.compute_bounds(ov)?;
+                let (start, end) =
+                    action_lane(ov.width(), bounds.x(), bounds.x() + bounds.width(), before);
+                let (_, bar_w, _, _) = widget.measure(Orientation::Horizontal, -1);
+                let (_, bar_h, _, _) = widget.measure(Orientation::Vertical, -1);
+                let compact = widget.has_css_class("compact-actions");
+                if !compact {
+                    full_width.set(bar_w);
+                }
+                let need_compact = full_width.get() > end - start;
+                // GTK must finish allocation before children can change visibility.
+                if compact != need_compact && !pending.replace(true) {
+                    let weak = widget.downgrade();
+                    let pending = pending.clone();
+                    glib::idle_add_local_once(move || {
+                        pending.set(false);
+                        if let Some(bar) = weak.upgrade() {
+                            set_compact_bar(&bar, need_compact);
+                        }
+                    });
+                }
+                // During the transition keep an oversized bar outside the
+                // viewport rather than painting over text for a frame.
+                let outside =
+                    bounds.y() >= ov.height() as f32 || bounds.y() + bounds.height() <= 0.;
+                let x = if outside || bar_w > end - start {
+                    -bar_w - 8
+                } else if before {
+                    end - bar_w
+                } else {
+                    start
+                };
+                let y = (bounds.y().round() as i32).clamp(0, (ov.height() - bar_h).max(0));
+                Some(gtk::gdk::Rectangle::new(x, y, bar_w, bar_h))
             });
         }
 
