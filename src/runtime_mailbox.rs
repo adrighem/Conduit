@@ -51,6 +51,10 @@ pub enum RuntimeCommand {
     Disconnect,
     RefreshConversations,
     UpdateAttentionPreferences(AttentionPreferences),
+    SyncVisible {
+        channel_id: String,
+        thread_ts: Option<String>,
+    },
     DiscoverConversations,
     JoinConversation {
         channel_id: String,
@@ -269,6 +273,7 @@ pub enum RuntimeOperation {
     Disconnect,
     Conversations,
     ConversationDiscovery,
+    VisibleSync,
     OpenConversation,
     LeaveConversation,
     ConversationDetails,
@@ -384,6 +389,7 @@ impl std::fmt::Debug for OpaqueAdmissionTarget {
 pub enum RuntimeAdmissionKey {
     Authentication,
     Navigation(NavigationSlot),
+    VisibleSync,
     WorkspaceRefresh,
     ConversationDiscovery(ConversationDiscoveryScope),
     ActivityBackfill,

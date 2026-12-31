@@ -102,8 +102,8 @@ fn realtime_preference_presentation(status: RealtimeStatus) -> RealtimePreferenc
             Some("warning"),
         ),
         RealtimePhase::NotConfigured => (
-            "No realtime connection is configured",
-            "Not configured",
+            "Polling conversations in rotation. Enable Socket Mode for live workspace updates.",
+            "Polling",
             "network-wired-offline-symbolic",
             None,
         ),

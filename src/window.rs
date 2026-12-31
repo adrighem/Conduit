@@ -652,6 +652,8 @@ mod imp {
         pub(super) avatar_user_index: RefCell<AvatarUserIndex>,
         pub custom_emojis: StampedCell<Arc<HashMap<String, String>>>,
         pub realtime_status: Cell<RealtimeStatus>,
+        pub last_visible_sync: Cell<Option<Instant>>,
+        pub visible_sync_timer: RefCell<Option<glib::SourceId>>,
         pub(super) message_composer_completion: RefCell<Option<ComposerCompletion>>,
         pub(super) thread_composer_completion: RefCell<Option<ComposerCompletion>>,
         pub(super) message_composer_toolbar: RefCell<Option<ComposerToolbar>>,
@@ -1024,6 +1026,9 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let Some(timer) = self.visible_sync_timer.borrow_mut().take() {
+                timer.remove();
+            }
             if let Some(provider) = self.composer_format_css_provider.borrow_mut().take() {
                 gtk::style_context_remove_provider_for_display(&self.obj().display(), &provider);
             }
@@ -3825,6 +3830,36 @@ impl ConduitWindow {
         })
     }
 
+    fn maybe_sync_visible(&self) {
+        let imp = self.imp();
+        let Some(interval) = self.realtime_status().sync_interval(self.is_active()) else {
+            return;
+        };
+        if imp.workspace.lifecycle() != WorkspaceLifecycle::Ready
+            || imp
+                .last_visible_sync
+                .get()
+                .is_some_and(|last| last.elapsed() < interval)
+        {
+            return;
+        }
+        let channel_id = self
+            .visible_channel_id()
+            .filter(|id| self.is_active() && !imp.workspace.view.borrow().has_channel_context(id))
+            .unwrap_or_default();
+        let thread_ts = {
+            let view = imp.workspace.view.borrow();
+            view.selected_thread_target()
+                .filter(|(id, ts)| *id == channel_id && !view.has_thread_context(id, ts))
+                .map(|(_, ts)| ts.to_owned())
+        };
+        imp.last_visible_sync.set(Some(Instant::now()));
+        self.send_command(RuntimeCommand::SyncVisible {
+            channel_id,
+            thread_ts,
+        });
+    }
+
     fn set_realtime_status(&self, status: RealtimeStatus) {
         let previous = self.imp().realtime_status.replace(status);
         if previous == status {
@@ -4469,7 +4504,21 @@ impl ConduitWindow {
             &self.imp().thread_view_box.get(),
         );
         *self.imp().thread_pane_controller.borrow_mut() = Some(thread_pane);
-        self.connect_is_active_notify(|window| window.sync_timelines_window_active());
+        self.connect_is_active_notify(|window| {
+            window.sync_timelines_window_active();
+            if window.is_active() {
+                window.maybe_sync_visible();
+            }
+        });
+        let weak = self.downgrade();
+        let timer = glib::timeout_add_seconds_local(5, move || {
+            let Some(window) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            window.maybe_sync_visible();
+            glib::ControlFlow::Continue
+        });
+        self.imp().visible_sync_timer.replace(Some(timer));
         self.sync_timelines_window_active();
 
         self.show_message_placeholder(&gettext("Select a conversation"));

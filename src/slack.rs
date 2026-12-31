@@ -1278,6 +1278,24 @@ impl SlackApi {
         self.history_page(channel_id, None).await
     }
 
+    pub(crate) async fn recent_posts(
+        &self,
+        channel: &str,
+        oldest: &str,
+    ) -> Result<Vec<SlackMessage>> {
+        let response: HistoryResponse = self
+            .post_form(
+                "conversations.history",
+                &[
+                    ("channel", channel.to_owned()),
+                    ("oldest", oldest.to_owned()),
+                    ("limit", "15".to_owned()),
+                ],
+            )
+            .await?;
+        Ok(response.messages)
+    }
+
     pub async fn history_page(
         &self,
         channel_id: &str,

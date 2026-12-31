@@ -343,6 +343,11 @@ impl RuntimeCommand {
                 RuntimeTaskLane::Interactive,
                 RuntimeAdmissionPolicy::durable_action(),
             ),
+            Self::SyncVisible { channel_id, .. } => RuntimeCommandDescriptor::request(
+                channel(RuntimeOperation::VisibleSync, channel_id),
+                RuntimeTaskLane::Background,
+                RuntimeAdmissionPolicy::coalescible(RuntimeAdmissionKey::VisibleSync),
+            ),
             Self::DiscoverConversations => RuntimeCommandDescriptor::request(
                 workspace(RuntimeOperation::ConversationDiscovery),
                 RuntimeTaskLane::Background,
@@ -1405,6 +1410,8 @@ impl UserStatusSync {
 
 #[derive(Clone, Debug, Default)]
 struct WorkspaceReducerAdapter {
+    fallback_poll: Arc<Mutex<FallbackPoll>>,
+    visible_sync: Arc<tokio::sync::Mutex<Option<std::time::Instant>>>,
     coordinator: Arc<Mutex<WorkspaceCoordinator>>,
     attention_metrics: Arc<AttentionMetrics>,
     store_batch_admission: Arc<tokio::sync::Mutex<()>>,
@@ -5130,6 +5137,155 @@ fn users_from_cached_projections(
         .collect()
 }
 
+#[derive(Debug)]
+struct FallbackPoll {
+    started: String,
+    last_channel: String,
+    newest: HashMap<String, String>,
+}
+
+impl Default for FallbackPoll {
+    fn default() -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        Self {
+            started: format!("{}.{:06}", now.as_secs(), now.subsec_micros()),
+            last_channel: String::new(),
+            newest: HashMap::new(),
+        }
+    }
+}
+
+impl FallbackPoll {
+    fn next(
+        &mut self,
+        conversations: Vec<SlackConversation>,
+        visible: &str,
+    ) -> Option<(String, String)> {
+        let id = conversations
+            .into_iter()
+            .filter(|c| {
+                c.id != visible
+                    && c.is_archived != Some(true)
+                    && (c.has_active_direct_message_hint()
+                        || c.is_mpim == Some(true)
+                        || (!c.is_direct_message()
+                            && c.extra.get("is_member").and_then(|v| v.as_bool()) != Some(false)))
+            })
+            .map(|c| c.id)
+            .min_by(|a, b| (a <= &self.last_channel, a).cmp(&(b <= &self.last_channel, b)))?;
+        self.last_channel = id.clone();
+        let oldest = self.newest.get(&id).unwrap_or(&self.started).clone();
+        Some((id, oldest))
+    }
+}
+
+// One extra request per disconnected tick. Only new posts enter the live pipeline.
+// History snapshots remain silent, including after a cold start.
+async fn poll_other_conversation(
+    connection: &RuntimeConnection,
+    events: &RuntimeEventSender,
+    visible: &str,
+) {
+    let Some(store) = connection.workspace_store.as_ref() else {
+        return;
+    };
+    let workspace = &connection.workspace;
+    let conversations = workspace.conversations();
+    let next = workspace
+        .fallback_poll
+        .lock()
+        .expect("poll lock poisoned")
+        .next(conversations, visible);
+    let Some((channel, mut oldest)) = next else {
+        return;
+    };
+    let Ok(posts) = connection.slack.recent_posts(&channel, &oldest).await else {
+        return;
+    };
+    let events = events.unsolicited(OperationContext::new(
+        RuntimeOperation::SocketMode,
+        RuntimeTarget::Workspace,
+    ));
+    for message in posts.into_iter().rev() {
+        if !crate::models::slack_timestamp_is_after(&message.ts, &oldest) {
+            continue;
+        }
+        oldest.clone_from(&message.ts);
+        if workspace.message(&channel, &message.ts).is_some() {
+            continue;
+        }
+        persist_socket_message(
+            store,
+            connection.current_user_id.as_deref(),
+            &events,
+            workspace,
+            crate::socket_mode::SocketModeMessageEvent {
+                channel_id: channel.clone(),
+                message,
+                kind: SocketModeMessageKind::Posted,
+            },
+        )
+        .await;
+    }
+    workspace
+        .fallback_poll
+        .lock()
+        .expect("poll lock poisoned")
+        .newest
+        .insert(channel, oldest);
+}
+
+async fn sync_visible_messages(
+    connection: &RuntimeConnection,
+    events: &RuntimeEventSender,
+    channel_id: &str,
+    thread_ts: Option<String>,
+) -> Result<()> {
+    let workspace = &connection.workspace;
+    let base = workspace.revision();
+    let page = connection.slack.history(channel_id).await?;
+    publish_prefetched_history_snapshot(
+        events,
+        &connection.workspace_store,
+        workspace,
+        channel_id,
+        base,
+        page.messages,
+        !page.has_more && page.next_cursor.is_none(),
+    )
+    .await?;
+    if let Some(thread_ts) = thread_ts {
+        let base = workspace.revision();
+        let page = connection
+            .slack
+            .thread_replies(channel_id, &thread_ts)
+            .await?;
+        workspace
+            .apply_persisted_and_publish(
+                connection.workspace_store.as_ref(),
+                events,
+                MutationOrigin::WebApi,
+                WorkspaceMutation::ThreadSnapshot {
+                    channel_id: channel_id.to_owned(),
+                    thread_ts,
+                    snapshot: SnapshotEnvelope::new(
+                        base,
+                        crate::workspace_pipeline::MessagePage {
+                            messages: page.messages,
+                            complete: !page.has_more && page.next_cursor.is_none(),
+                            next_cursor: page.next_cursor,
+                            newest: false,
+                        },
+                    ),
+                },
+            )
+            .await?;
+    }
+    Ok(())
+}
+
 async fn handle_connected_command(
     command: RuntimeCommand,
     connection: RuntimeConnection,
@@ -5137,6 +5293,33 @@ async fn handle_connected_command(
     image_cache: &ImageAssetCache,
 ) -> Result<()> {
     let command = match command {
+        RuntimeCommand::SyncVisible {
+            channel_id,
+            thread_ts,
+        } => {
+            // Avoid cloning the user directory or replaying cached navigation on every tick.
+            let Ok(mut retry_at) = connection.workspace.visible_sync.try_lock() else {
+                return Ok(());
+            };
+            if retry_at.is_some_and(|deadline| std::time::Instant::now() < deadline) {
+                return Ok(());
+            }
+            let before = connection.slack.rate_limit_hits();
+            let result = if channel_id.is_empty() {
+                Ok(())
+            } else {
+                sync_visible_messages(&connection, events, &channel_id, thread_ts).await
+            };
+            if connection.slack.rate_limit_hits() == before {
+                poll_other_conversation(&connection, events, &channel_id).await;
+            }
+            let limited = connection.slack.rate_limit_hits() != before;
+            *retry_at = (limited || result.is_err()).then(|| {
+                std::time::Instant::now() + Duration::from_secs(if limited { 90 } else { 30 })
+            });
+            // Transient failures must not replace the open timeline with an error page.
+            return Ok(());
+        }
         RuntimeCommand::Huddle(command) => return connection.huddles.command(command).await,
         command => command,
     };
@@ -5370,8 +5553,8 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
         | RuntimeCommand::UpdateAttentionPreferences(_) => {
             return Err(anyhow!("session command reached connected task handler"));
         }
-        RuntimeCommand::Huddle(_) => {
-            return Err(anyhow!("huddle command reached generic task handler"));
+        RuntimeCommand::SyncVisible { .. } | RuntimeCommand::Huddle(_) => {
+            return Err(anyhow!("connection command reached generic task handler"));
         }
         RuntimeCommand::RefreshConversations => {
             crate::debug::log("runtime", "RefreshConversations");

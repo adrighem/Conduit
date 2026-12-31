@@ -1047,6 +1047,20 @@ mod tests {
     }
 
     #[test]
+    fn command_reply_bot_message_event_preserves_blocks_without_user() {
+        let event = socket_event_from_payload(&payload(serde_json::json!({
+            "type":"message","subtype":"bot_message","bot_id":"B1","username":"Test bot",
+            "ts":"1710000000.000100","channel":"C1",
+            "blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Report ready"}}]
+        })));
+        let Some(SocketModeEvent::Message(post)) = event else {
+            panic!("missing bot event")
+        };
+        assert_eq!(post.kind, SocketModeMessageKind::Posted);
+        assert!(post.message.visible_text().contains("Report ready"));
+    }
+
+    #[test]
     fn parses_message_events() {
         let event = socket_event_from_payload(&payload(serde_json::json!({
             "type": "message",

@@ -7761,6 +7761,9 @@ fn expected_runtime_admission(command: &RuntimeCommand) -> RuntimeAdmissionPolic
         RuntimeCommand::RefreshConversations => {
             RuntimeAdmissionPolicy::coalescible(RuntimeAdmissionKey::WorkspaceRefresh)
         }
+        RuntimeCommand::SyncVisible { .. } => {
+            RuntimeAdmissionPolicy::coalescible(RuntimeAdmissionKey::VisibleSync)
+        }
         RuntimeCommand::DiscoverConversations => RuntimeAdmissionPolicy::coalescible(
             RuntimeAdmissionKey::ConversationDiscovery(ConversationDiscoveryScope::Full),
         ),
@@ -7891,6 +7894,7 @@ fn expected_legacy_scheduling(
             (true, None, RuntimeTaskLane::Interactive)
         }
         RuntimeCommand::RefreshConversations
+        | RuntimeCommand::SyncVisible { .. }
         | RuntimeCommand::DiscoverConversations
         | RuntimeCommand::LoadActivity
         | RuntimeCommand::LoadUser { .. }
@@ -7943,6 +7947,10 @@ fn runtime_command_fixtures() -> Vec<RuntimeCommand> {
         RuntimeCommand::Disconnect,
         RuntimeCommand::RefreshConversations,
         RuntimeCommand::UpdateAttentionPreferences(AttentionPreferences::default()),
+        RuntimeCommand::SyncVisible {
+            channel_id: "C1".into(),
+            thread_ts: None,
+        },
         RuntimeCommand::DiscoverConversations,
         RuntimeCommand::JoinConversation {
             channel_id: "C1".to_string(),
@@ -8126,7 +8134,7 @@ fn runtime_command_fixtures() -> Vec<RuntimeCommand> {
 #[test]
 fn runtime_command_admission_metadata_is_exhaustive_and_behavior_neutral() {
     let commands = runtime_command_fixtures();
-    assert_eq!(commands.len(), 48);
+    assert_eq!(commands.len(), 49);
 
     for command in commands {
         let descriptor = command.descriptor();
@@ -10143,6 +10151,12 @@ fn spawn_method_counting_slack_server() -> MethodCountingSlackServer {
                 .to_string();
             thread_methods.lock().unwrap().push(method.clone());
             let body = match method.as_str() {
+                "conversations.history" => {
+                    r#"{"ok":true,"messages":[{"ts":"10.000001","user":"U1","text":"incoming"}]}"#
+                }
+                "conversations.replies" => {
+                    r#"{"ok":true,"messages":[{"ts":"10.000001","user":"U1","text":"incoming"},{"ts":"11.000001","thread_ts":"10.000001","user":"U2","text":"reply"}]}"#
+                }
                 "users.list" => {
                     r#"{"ok":true,"members":[{"id":"U0","name":"ada"},{"id":"U1","name":"bob","is_bot":true}]}"#
                 }
@@ -12606,4 +12620,133 @@ fn deleting_a_message_removes_it_but_keeps_a_thread_with_replies() {
                 && message.reply_count == Some(1)
                 && message.body_text() == "This message was deleted."
     ));
+}
+
+#[test]
+fn visible_sync_fetches_open_channel_and_thread_without_navigation() {
+    admission_test_runtime().block_on(async {
+        let server = spawn_method_counting_slack_server();
+        let mut connection = test_runtime_connection();
+        connection.slack.api_base_url = format!("http://{}/api", server.address);
+        let (sender, _receiver) = runtime_event_channel();
+        let events = RuntimeEventSender {
+            sender,
+            session: SessionId::default().next(),
+            request: None,
+            fallback: OperationContext::new(
+                RuntimeOperation::VisibleSync,
+                RuntimeTarget::Workspace,
+            ),
+            workspace_patch_send_gate: None,
+        };
+        sync_visible_messages(&connection, &events, "C1", Some("10.000001".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            connection.workspace.history("C1")[0].text.as_deref(),
+            Some("incoming")
+        );
+        assert_eq!(
+            server.finish(),
+            ["conversations.history", "conversations.replies"]
+        );
+    });
+}
+
+#[test]
+fn visible_sync_fallback_rotates_without_replaying_old_history() {
+    let mut poll = FallbackPoll::default();
+    let channels = || {
+        ["C2", "C1", "C0", "C3"]
+            .into_iter()
+            .map(|id| SlackConversation {
+                id: id.into(),
+                is_archived: Some(id == "C3"),
+                ..Default::default()
+            })
+            .collect()
+    };
+    let start = poll.started.clone();
+    assert_eq!(poll.next(channels(), "C0"), Some(("C1".into(), start)));
+    poll.newest.insert("C1".into(), "123.456".into());
+    assert_eq!(poll.next(channels(), "C0").unwrap().0, "C2");
+    assert_eq!(
+        poll.next(channels(), "C0"),
+        Some(("C1".into(), "123.456".into()))
+    );
+}
+
+#[test]
+fn visible_sync_other_conversation_notifies_once() {
+    admission_test_runtime().block_on(async {
+        let server = spawn_method_counting_slack_server();
+        let directory = std::env::temp_dir().join(format!(
+            "conduit-fallback-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut connection = test_runtime_connection();
+        connection.slack.api_base_url = format!("http://{}/api", server.address);
+        let store = WorkspaceStore::new(directory.clone(), "T1:U_SELF");
+        let channel = SlackConversation {
+            id: "C2".into(),
+            is_channel: Some(true),
+            ..Default::default()
+        };
+        store
+            .store_conversations(std::slice::from_ref(&channel))
+            .await
+            .unwrap();
+        connection.workspace_store = Some(store);
+        let workspace = &connection.workspace;
+        workspace.update_attention_context(WorkspaceAttentionContext {
+            current_user_id: Some("U_SELF".into()),
+        });
+        workspace.update_attention_preferences(AttentionPreferences {
+            keywords: vec!["incoming".into()],
+            ..Default::default()
+        });
+        workspace.apply(
+            MutationOrigin::Realtime,
+            WorkspaceMutation::ConversationUpsert(channel),
+        );
+        let (sender, mut receiver) = runtime_event_channel();
+        let events = RuntimeEventSender {
+            sender,
+            session: SessionId::default().next(),
+            request: None,
+            fallback: OperationContext::new(
+                RuntimeOperation::VisibleSync,
+                RuntimeTarget::Workspace,
+            ),
+            workspace_patch_send_gate: None,
+        };
+        poll_other_conversation(&connection, &events, "C1").await;
+        assert!(workspace.history("C2").is_empty());
+        workspace
+            .fallback_poll
+            .lock()
+            .unwrap()
+            .newest
+            .insert("C2".into(), "9.000000".into());
+        for _ in 0..2 {
+            poll_other_conversation(&connection, &events, "C1").await;
+        }
+        assert_eq!(workspace.history("C2").len(), 1);
+        let mut count = 0;
+        while let Ok(event) = receiver.try_recv() {
+            if matches!(
+                event.kind,
+                RuntimeEventKind::AttentionNotificationCandidate { .. }
+            ) {
+                count += 1;
+            }
+        }
+        assert_eq!(count, 1);
+        assert_eq!(server.finish().len(), 3);
+        let _ = std::fs::remove_dir_all(directory);
+    });
 }
