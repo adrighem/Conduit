@@ -1242,11 +1242,15 @@ fn add_unique_alias(aliases: &mut Vec<String>, alias: &str) {
     }
 }
 
+/// People and installed apps that `@` completion offers. Bot users stay in:
+/// mentioning an app is how Slack delivers its `app_mention` event, and a bot
+/// mention is the same `<@U...>` user mention as a person's. Deactivated
+/// people and removed apps are left out.
 pub fn mention_candidates(users: &[SlackUser]) -> Vec<MentionCandidate> {
     let mut candidates_by_id: HashMap<String, MentionCandidate> = HashMap::new();
 
     for user in users {
-        if user.deleted.unwrap_or(false) || user.is_bot.unwrap_or(false) {
+        if user.deleted.unwrap_or(false) {
             continue;
         }
         let Some(user_id) = user.id.as_deref().filter(|user_id| valid_user_id(user_id)) else {
@@ -2576,6 +2580,11 @@ mod tests {
                 is_bot: Some(true),
                 ..user(Some("U4"), Some("Bot"), None, None)
             },
+            SlackUser {
+                is_bot: Some(true),
+                deleted: Some(true),
+                ..user(Some("U7"), Some("Removed Bot"), None, None)
+            },
             user(None, Some("Missing ID"), None, None),
             user(Some("U-5"), Some("Invalid ID"), None, None),
             user(Some("U6"), None, None, None),
@@ -2588,7 +2597,8 @@ mod tests {
                 .iter()
                 .map(|candidate| candidate.user_id.as_str())
                 .collect::<Vec<_>>(),
-            vec!["U1", "W2"]
+            vec!["U1", "U4", "W2"],
+            "an installed app can be mentioned, a removed one cannot"
         );
         assert_eq!(candidates[0].display_name, "Ada");
         assert_eq!(candidates[0].full_name.as_deref(), Some("Ada Lovelace"));
