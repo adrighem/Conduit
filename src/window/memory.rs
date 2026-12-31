@@ -1,4 +1,26 @@
 use super::*;
+use std::time::{Duration, Instant};
+
+// React immediately to pressure, but a burst should queue just one trim.
+fn accept_warning(last: &std::cell::Cell<Option<Instant>>, now: Instant) -> bool {
+    if last
+        .get()
+        .is_some_and(|then| now.duration_since(then) < Duration::from_secs(10))
+    {
+        return false;
+    }
+    last.set(Some(now));
+    true
+}
+
+#[test]
+fn memory_warning_bursts_trigger_one_reclaim() {
+    let last = std::cell::Cell::new(None);
+    let now = Instant::now();
+    assert!(accept_warning(&last, now));
+    assert!(!accept_warning(&last, now + Duration::from_secs(1)));
+    assert!(accept_warning(&last, now + Duration::from_secs(10)));
+}
 
 impl ConduitWindow {
     /// Let short focus changes keep their warm rows. Do not poll, hide the
@@ -27,8 +49,12 @@ impl ConduitWindow {
 
         let monitor = gio::MemoryMonitor::dup_default();
         let weak = self.downgrade();
+        let last = std::cell::Cell::new(None);
         let handler = monitor.connect_low_memory_warning(move |_, _| {
-            if let Some(window) = weak.upgrade() {
+            if let Some(window) = weak
+                .upgrade()
+                .filter(|_| accept_warning(&last, Instant::now()))
+            {
                 window.release_spare_memory();
             }
         });
@@ -65,7 +91,7 @@ mod graphical {
     use crate::window::tests::graphical::ensure_test_window_resources;
 
     #[test]
-    fn perf_guard_memory_reclaim_releases_textures_preserving_media_state() {
+    fn memory_reclaim_releases_textures_preserving_media_state() {
         run_gtk_test(|| {
             crate::http_client::ensure_tls_crypto_provider();
             ensure_test_window_resources();

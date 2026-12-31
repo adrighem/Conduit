@@ -381,19 +381,19 @@ Usage: conduit [OPTIONS] [slack://URI ...]
 -c, --connect       Disconnect the active runtime session and open the connection flow
 -d, --debug         Enable general diagnostics, including OAuth stages
     --debug-auth    Enable OAuth diagnostics only
-    --low-memory    Use lower-memory rendering and allocator settings on startup
+    --low-memory       Enable low-memory mode for this launch
+    --no-low-memory    Disable low-memory mode for this launch
 ```
 
 At most 16 positional Slack URIs are handled per invocation.
 
 ### Memory use
 
-On Linux machines reporting 8 GiB of RAM or less, Conduit automatically
-uses its low-memory mode. You can also enable it with `conduit --low-memory`.
-It selects Cairo unless you set `GSK_RENDERER`, uses tighter glibc allocator
-settings and keeps fewer decoded images and offscreen rows. Scrolling may
-cost more CPU. Set `CONDUIT_LOW_MEMORY=0` before launch to disable automatic
-selection.
+Low-memory mode is off by default. Enable it in **Preferences → Memory**,
+then quit and restart Conduit. It selects Cairo unless you set `GSK_RENDERER`,
+uses tighter glibc allocator settings and keeps fewer decoded images and
+offscreen rows. Scrolling may cost more CPU. For a single launch, the last
+`--low-memory` or `--no-low-memory` flag overrides the saved preference.
 
 After a minute out of focus or a desktop low-memory warning, Conduit
 releases detached message widgets and reusable media and text caches.

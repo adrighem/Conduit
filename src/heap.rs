@@ -35,27 +35,6 @@ pub(crate) fn compact() -> bool {
     COMPACT.get().copied().unwrap_or(false)
 }
 
-pub(crate) fn auto_low_memory() -> bool {
-    std::env::var_os("CONDUIT_LOW_MEMORY").map_or_else(
-        || std::fs::read_to_string("/proc/meminfo").is_ok_and(|info| small_machine(&info)),
-        |value| value == "1",
-    )
-}
-
-fn small_machine(info: &str) -> bool {
-    info.lines()
-        .find_map(|line| line.strip_prefix("MemTotal:"))
-        .and_then(|line| line.split_ascii_whitespace().next()?.parse::<u64>().ok())
-        .is_some_and(|kib| (1..=8 * 1024 * 1024).contains(&kib))
-}
-
-#[test]
-fn compact_mode_uses_installed_memory_not_transient_free_pages() {
-    assert!(small_machine("MemTotal: 8388608 kB"));
-    assert!(!small_machine("MemTotal: 16000000 kB\nMemFree: 3 kB"));
-    assert!(!small_machine("MemTotal: unknown"));
-}
-
 /// Sets the allocator policy. Call once at startup, before any other thread
 /// exists. A setting the user made through the environment wins.
 pub(crate) fn configure(low_memory: bool) {

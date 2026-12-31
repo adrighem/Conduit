@@ -35,6 +35,7 @@ const MAX_STATIC_FILES: usize = 4096;
 const MAX_DECODED_PIXELS: u64 = 8192 * 8192;
 /// Most bytes the frames kept for replay may take, over all players. A player
 /// that would pass it scales every frame as it comes instead.
+const COMPACT_LOOP_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LOOP_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 thread_local! {
@@ -222,7 +223,7 @@ impl AnimatedImage {
         let bytes = texture_bytes(texture);
         let total = LOOP_CACHE_BYTES.with(Cell::get);
         let limit = if crate::heap::compact() {
-            16 * 1024 * 1024
+            COMPACT_LOOP_CACHE_BYTES
         } else {
             MAX_LOOP_CACHE_BYTES
         };

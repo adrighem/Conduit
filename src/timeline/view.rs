@@ -19,6 +19,7 @@ use super::model::*;
 use super::quick_actions::*;
 use super::row::*;
 
+const COMPACT_POOLED_MESSAGE_ROWS: usize = 32;
 const MAX_POOLED_MESSAGE_ROWS: usize = 128;
 const MAX_POOLED_SEPARATOR_ROWS: usize = 32;
 
@@ -172,7 +173,7 @@ impl Default for TimelineRowPool {
         Self {
             bound_rows: HashMap::new(),
             messages: super::cache::BoundedLru::new(if crate::heap::compact() {
-                32
+                COMPACT_POOLED_MESSAGE_ROWS
             } else {
                 MAX_POOLED_MESSAGE_ROWS
             }),

@@ -93,11 +93,8 @@ use std::path::{Path, PathBuf};
 
 fn main() -> glib::ExitCode {
     // Before GTK initializes or any thread starts: both read these once.
-    let low_memory = std::env::args_os()
-        .skip(1)
-        .take_while(|argument| argument != "--")
-        .any(|argument| argument == "--low-memory")
-        || heap::auto_low_memory();
+    let low_memory = config::memory_override(std::env::args_os().skip(1))
+        .unwrap_or_else(|| config::low_memory_marker().is_file());
     if low_memory && std::env::var_os("GSK_RENDERER").is_none() {
         // The GPU renderers keep driver state and a second copy of every
         // texture; Cairo draws slower but holds neither.
