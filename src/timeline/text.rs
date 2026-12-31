@@ -383,7 +383,7 @@ fn text_markup_widget(
         label.set_wrap(true);
         label.set_wrap_mode(pango::WrapMode::WordChar);
         label.set_selectable(true);
-        label.set_focus_on_click(false);
+        label.set_focus_on_click(true);
         label.set_xalign(0.0);
         // libadwaita's document font (family, size, line height) for reading content.
         label.add_css_class("document");
@@ -394,7 +394,7 @@ fn text_markup_widget(
 
     let view = TextView::new();
     view.set_editable(false);
-    view.set_cursor_visible(false);
+    view.set_cursor_visible(true);
     view.set_wrap_mode(gtk::WrapMode::WordChar);
     view.add_css_class("timeline-text-view");
     view.add_css_class("document");
@@ -626,7 +626,7 @@ fn build_code_view_inner(code: &str, lang: Option<&str>, track_theme: bool) -> s
 
     let view = sourceview5::View::with_buffer(&buffer);
     view.set_editable(false);
-    view.set_cursor_visible(false);
+    view.set_cursor_visible(true);
     view.set_monospace(true);
     view.set_show_line_numbers(code.lines().count() > 1);
     view.set_wrap_mode(gtk::WrapMode::WordChar);
@@ -683,7 +683,7 @@ fn code_placeholder(code: &str) -> Label {
     label.set_wrap(true);
     label.set_wrap_mode(pango::WrapMode::WordChar);
     label.set_selectable(true);
-    label.set_focus_on_click(false);
+    label.set_focus_on_click(true);
     label.set_xalign(0.0);
     label.add_css_class("monospace");
     let (start, end) = code_view_text_insets(code.lines().count());

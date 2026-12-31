@@ -5863,3 +5863,18 @@ pub(super) mod graphical {
         });
     }
 }
+
+#[test]
+fn thread_input_keeps_shortcuts_and_accepts_printable_keys() {
+    use gtk::gdk::{Key, ModifierType as M};
+    for k in [Key::a, Key::slash, Key::eacute, Key::A] {
+        assert!(composer_typing_key(k, M::empty()));
+        assert!(composer_typing_key(k, M::SHIFT_MASK));
+        for modifier in [M::CONTROL_MASK, M::ALT_MASK, M::SUPER_MASK] {
+            assert!(!composer_typing_key(k, modifier));
+        }
+    }
+    for k in [Key::Return, Key::F11, Key::Tab, Key::Escape, Key::Down] {
+        assert!(!composer_typing_key(k, M::empty()));
+    }
+}
