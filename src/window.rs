@@ -4726,14 +4726,14 @@ impl ConduitWindow {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak_window = self.downgrade();
         let surface_stack = viewer.surface_stack.downgrade();
-        keys.connect_key_pressed(move |_, key, _, _| {
+        keys.connect_key_pressed(move |_, key, _, state| {
             // The timeline shares this stack, also while the viewer is
             // popped out, and keeps its own keys.
             let shows_media = surface_stack
                 .upgrade()
                 .is_some_and(|stack| stack.visible_child_name().as_deref() == Some("media"));
             match weak_window.upgrade() {
-                Some(window) if shows_media => window.media_key_pressed(key),
+                Some(window) if shows_media => window.media_key_pressed(key, state),
                 _ => glib::Propagation::Proceed,
             }
         });
@@ -5149,6 +5149,7 @@ impl ConduitWindow {
             }
         });
         self.add_controller(edit_cancel_controller);
+        self.setup_telegram_keys();
         self.connect_close_request(|window| {
             if window.message_edit_submission_pending() {
                 window.set_status(&gettext("Wait for the edited message to finish saving."));
@@ -16160,6 +16161,7 @@ fn load_application_settings() -> gio::Settings {
 mod canvas_tabs;
 mod media_popout;
 mod media_save;
+mod telegram;
 
 #[cfg(test)]
 mod tests;

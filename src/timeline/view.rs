@@ -470,6 +470,7 @@ fn prepare_item_for_child_change(
 
 #[derive(Clone)]
 pub struct NativeTimelineView {
+    quick_bar: glib::WeakRef<Box>,
     container: Box,
     pub(crate) scrolled_window: ScrolledWindow,
     pub(crate) list_view: ListView,
@@ -530,6 +531,21 @@ impl std::fmt::Debug for NativeTimelineView {
 }
 
 impl NativeTimelineView {
+    pub(crate) fn open_hover_menu(&self) -> bool {
+        let Some(menu) = self
+            .quick_bar
+            .upgrade()
+            .filter(|bar| bar.is_mapped())
+            .and_then(|bar| bar.last_child())
+            .and_downcast::<gtk::MenuButton>()
+            .filter(|menu| menu.is_mapped())
+        else {
+            return false;
+        };
+        menu.popup();
+        true
+    }
+
     pub fn new() -> Self {
         let store = gio::ListStore::new::<TimelineMessageObject>();
         let selection = NoSelection::new(Some(store.clone()));
@@ -1403,6 +1419,7 @@ impl NativeTimelineView {
         container.append(&placeholder_label);
 
         let view = Self {
+            quick_bar: quick_bar.downgrade(),
             container,
             scrolled_window,
             list_view,
