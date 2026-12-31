@@ -127,14 +127,6 @@ pub struct HydratedComposerText {
     pub mentions: Vec<MentionSpan>,
 }
 
-/// Slash commands Conduit runs through `chat.command`. Apps answer with
-/// regular or ephemeral messages, rendered like any other message.
-pub const SUPPORTED_SLASH_COMMANDS: &[&str] = &["giphy", "teams-calls"];
-
-/// Supported commands that do nothing useful without arguments, with the
-/// usage hint shown instead of running them.
-const SLASH_COMMAND_USAGE: &[(&str, &str)] = &[("giphy", "/giphy [search terms]")];
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlashCommand {
     pub name: String,
@@ -144,9 +136,23 @@ pub struct SlashCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlashCommandValidation {
     Supported(SlashCommand),
-    Unsupported { name: String, arguments: String },
     MissingArguments { usage: &'static str },
     NotACommand,
+}
+
+pub fn valid_command_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+}
+
+/// A slash starts completion only in the first word. An exact match
+/// closes the picker so Enter submits the name the user actually typed.
+pub fn slash_command_query(text: &str, caret: usize) -> Option<String> {
+    let name = text.strip_prefix('/')?;
+    (caret == text.chars().count() && (name.is_empty() || valid_command_name(name)))
+        .then(|| text.to_lowercase())
 }
 
 pub fn parse_slash_command(text: &str) -> Option<SlashCommand> {
@@ -157,64 +163,23 @@ pub fn parse_slash_command(text: &str) -> Option<SlashCommand> {
     }
     let mut parts = stripped.splitn(2, |c: char| c.is_whitespace());
     let name = parts.next().unwrap_or("").to_lowercase();
-    if name.is_empty()
-        || !name
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-    {
+    if !valid_command_name(&name) {
         return None;
     }
     let arguments = parts.next().unwrap_or("").trim().to_string();
     Some(SlashCommand { name, arguments })
 }
 
-/// Canonical supported command for `name`: an exact match, or the only
-/// command `name` is a prefix of (`/teams` runs `/teams-calls`).
-pub fn resolve_slash_command(name: &str) -> Option<&'static str> {
-    let normalized = name.strip_prefix('/').unwrap_or(name).to_lowercase();
-    if normalized.is_empty() {
-        return None;
-    }
-    if let Some(exact) = SUPPORTED_SLASH_COMMANDS
-        .iter()
-        .find(|command| **command == normalized)
-    {
-        return Some(exact);
-    }
-    let mut matches = SUPPORTED_SLASH_COMMANDS
-        .iter()
-        .filter(|command| command.starts_with(normalized.as_str()));
-    match (matches.next(), matches.next()) {
-        (Some(only), None) => Some(only),
-        _ => None,
-    }
-}
-
+/// Slack resolves workspace-specific commands. Guessing a longer command
+/// from a prefix could execute a different integration.
 pub fn validate_slash_command(text: &str) -> SlashCommandValidation {
-    let trimmed = text.trim();
-    if !trimmed.starts_with('/') {
-        return SlashCommandValidation::NotACommand;
-    }
-    match parse_slash_command(trimmed) {
-        Some(cmd) => {
-            if let Some(name) = resolve_slash_command(&cmd.name) {
-                if let Some((_, usage)) = SLASH_COMMAND_USAGE
-                    .iter()
-                    .find(|(command, _)| *command == name && cmd.arguments.is_empty())
-                {
-                    return SlashCommandValidation::MissingArguments { usage };
-                }
-                SlashCommandValidation::Supported(SlashCommand {
-                    name: name.to_string(),
-                    arguments: cmd.arguments,
-                })
-            } else {
-                SlashCommandValidation::Unsupported {
-                    name: cmd.name,
-                    arguments: cmd.arguments,
-                }
+    match parse_slash_command(text) {
+        Some(cmd) if cmd.name == "giphy" && cmd.arguments.is_empty() => {
+            SlashCommandValidation::MissingArguments {
+                usage: "/giphy [search terms]",
             }
         }
+        Some(cmd) => SlashCommandValidation::Supported(cmd),
         None => SlashCommandValidation::NotACommand,
     }
 }
@@ -3326,6 +3291,19 @@ mod tests {
     }
 
     #[test]
+    fn slash_command_completion_only_at_command_name() {
+        assert_eq!(slash_command_query("/", 1).as_deref(), Some("/"));
+        assert_eq!(
+            slash_command_query("/CheCk-", 7).as_deref(),
+            Some("/check-")
+        );
+        for text in ["//", "/report all", "hello /test", "/a/b"] {
+            assert_eq!(slash_command_query(text, text.len()), None);
+        }
+        assert_eq!(slash_command_query("/check", 2), None);
+    }
+
+    #[test]
     fn parses_and_validates_slash_commands() {
         assert_eq!(
             parse_slash_command("/giphy cats and dogs"),
@@ -3360,17 +3338,25 @@ mod tests {
         assert_eq!(parse_slash_command("not a command /giphy"), None);
         assert_eq!(parse_slash_command("//comment"), None);
 
-        assert_eq!(resolve_slash_command("giphy"), Some("giphy"));
-        assert_eq!(resolve_slash_command("/giphy"), Some("giphy"));
-        assert_eq!(resolve_slash_command("/GIPHY"), Some("giphy"));
-        assert_eq!(resolve_slash_command("gi"), Some("giphy"));
-        assert_eq!(resolve_slash_command("teams"), Some("teams-calls"));
-        assert_eq!(resolve_slash_command("/teams-calls"), Some("teams-calls"));
-        assert_eq!(resolve_slash_command("unknown"), None);
-        assert_eq!(resolve_slash_command("/shrug"), None);
-        assert_eq!(resolve_slash_command("teams-callsx"), None);
-        assert_eq!(resolve_slash_command("/"), None);
-
+        for (input, name, arguments) in [
+            ("/demo-in", "demo-in", ""),
+            ("/demo-out", "demo-out", ""),
+            ("/report all", "report", "all"),
+            ("/demo-state all", "demo-state", "all"),
+            ("/teams standup", "teams", "standup"),
+            ("/teams-calls", "teams-calls", ""),
+            ("/gi", "gi", ""),
+            ("/shrug", "shrug", ""),
+            ("/new_app Do This", "new_app", "Do This"),
+        ] {
+            assert_eq!(
+                validate_slash_command(input),
+                SlashCommandValidation::Supported(SlashCommand {
+                    name: name.into(),
+                    arguments: arguments.into(),
+                })
+            );
+        }
         assert_eq!(
             validate_slash_command("/giphy cat"),
             SlashCommandValidation::Supported(SlashCommand {
@@ -3382,26 +3368,6 @@ mod tests {
             validate_slash_command("/giphy"),
             SlashCommandValidation::MissingArguments {
                 usage: "/giphy [search terms]"
-            }
-        );
-        assert_eq!(
-            validate_slash_command("/gi   "),
-            SlashCommandValidation::MissingArguments {
-                usage: "/giphy [search terms]"
-            }
-        );
-        assert_eq!(
-            validate_slash_command("/teams standup"),
-            SlashCommandValidation::Supported(SlashCommand {
-                name: "teams-calls".to_string(),
-                arguments: "standup".to_string(),
-            })
-        );
-        assert_eq!(
-            validate_slash_command("/shrug"),
-            SlashCommandValidation::Unsupported {
-                name: "shrug".to_string(),
-                arguments: String::new(),
             }
         );
         assert_eq!(

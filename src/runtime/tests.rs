@@ -7761,6 +7761,9 @@ fn expected_runtime_admission(command: &RuntimeCommand) -> RuntimeAdmissionPolic
         RuntimeCommand::RefreshConversations => {
             RuntimeAdmissionPolicy::coalescible(RuntimeAdmissionKey::WorkspaceRefresh)
         }
+        RuntimeCommand::DiscoverSlashCommands => {
+            RuntimeAdmissionPolicy::coalescible(RuntimeAdmissionKey::SlashCommands)
+        }
         RuntimeCommand::DiscoverConversations => RuntimeAdmissionPolicy::coalescible(
             RuntimeAdmissionKey::ConversationDiscovery(ConversationDiscoveryScope::Full),
         ),
@@ -7891,6 +7894,7 @@ fn expected_legacy_scheduling(
             (true, None, RuntimeTaskLane::Interactive)
         }
         RuntimeCommand::RefreshConversations
+        | RuntimeCommand::DiscoverSlashCommands
         | RuntimeCommand::DiscoverConversations
         | RuntimeCommand::LoadActivity
         | RuntimeCommand::LoadUser { .. }
@@ -7943,6 +7947,7 @@ fn runtime_command_fixtures() -> Vec<RuntimeCommand> {
         RuntimeCommand::Disconnect,
         RuntimeCommand::RefreshConversations,
         RuntimeCommand::UpdateAttentionPreferences(AttentionPreferences::default()),
+        RuntimeCommand::DiscoverSlashCommands,
         RuntimeCommand::DiscoverConversations,
         RuntimeCommand::JoinConversation {
             channel_id: "C1".to_string(),
@@ -8125,8 +8130,12 @@ fn runtime_command_fixtures() -> Vec<RuntimeCommand> {
 
 #[test]
 fn runtime_command_admission_metadata_is_exhaustive_and_behavior_neutral() {
+    assert_ne!(
+        RuntimeCommand::DiscoverSlashCommands.operation_context(),
+        RuntimeCommand::DiscoverConversations.operation_context()
+    );
     let commands = runtime_command_fixtures();
-    assert_eq!(commands.len(), 48);
+    assert_eq!(commands.len(), 49);
 
     for command in commands {
         let descriptor = command.descriptor();
@@ -12606,4 +12615,23 @@ fn deleting_a_message_removes_it_but_keeps_a_thread_with_replies() {
                 && message.reply_count == Some(1)
                 && message.body_text() == "This message was deleted."
     ));
+}
+#[test]
+fn command_reply_errors_show_only_known_codes() {
+    for code in [
+        "missing_scope",
+        "not_allowed_token_type",
+        "no_permission",
+        "private-unknown-value",
+    ] {
+        let error = anyhow::Error::new(SlackError::Api {
+            method: "chat.command".into(),
+            code: code.into(),
+        });
+        let failure = RuntimeFailure::from_error(&error);
+        assert_eq!(
+            failure.message.contains(code),
+            code != "private-unknown-value"
+        );
+    }
 }

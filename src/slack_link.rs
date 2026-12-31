@@ -230,6 +230,13 @@ fn require_team(team_id: &Option<String>) -> Result<(), SlackUriParseError> {
         .ok_or(SlackUriParseError::Invalid)
 }
 
+/// Keep command arguments out of URLs, logs and browser history.
+pub(crate) fn command_channel_url(team: &str, channel: &str) -> Option<String> {
+    validate_id(team, &['T']).ok()?;
+    validate_id(channel, &['C', 'G', 'D']).ok()?;
+    Some(format!("https://app.slack.com/client/{team}/{channel}"))
+}
+
 fn require_id(value: Option<String>, prefixes: &[char]) -> Result<String, SlackUriParseError> {
     let value = value.ok_or(SlackUriParseError::Invalid)?;
     validate_id(&value, prefixes)?;

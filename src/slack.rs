@@ -223,6 +223,7 @@ impl SlackError {
                 if matches!(
                     code.as_str(),
                     "access_denied"
+                        | "missing_scope:post"
                         | "cant_invite"
                         | "invitee_cant_see_channel"
                         | "missing_scope"
@@ -1791,6 +1792,11 @@ impl SlackApi {
         Ok(message)
     }
 
+    pub async fn slash_commands(&self) -> Result<Vec<String>> {
+        let response: CommandListResponse = self.post_form("commands.list", &[]).await?;
+        Ok(response.names())
+    }
+
     pub async fn execute_slash_command(
         &self,
         channel_id: &str,
@@ -3117,6 +3123,21 @@ fn parse_slack_response<T>(method: &str, body: &[u8]) -> Result<T>
 where
     T: for<'de> Deserialize<'de> + SlackResponse,
 {
+    // Keep only this known denial. Do not retain response bodies or the
+    // account's full list of scopes in diagnostic messages.
+    if method == "chat.command" {
+        #[derive(Deserialize)]
+        struct Denial {
+            ok: bool,
+            error: String,
+            needed: String,
+        }
+        if let Ok(denial) = serde_json::from_slice::<Denial>(body) {
+            if !denial.ok && denial.error == "missing_scope" && denial.needed == "post" {
+                return Err(SlackError::api(method, "missing_scope:post"));
+            }
+        }
+    }
     match serde_json::from_slice::<T>(body) {
         Ok(response) => response.into_result(method),
         Err(error) => {
@@ -3449,6 +3470,39 @@ impl_slack_response!(UserGroupsListResponse);
 
 #[allow(dead_code)]
 #[derive(Debug, Deserialize)]
+struct CommandListResponse {
+    ok: bool,
+    error: Option<String>,
+    #[serde(default)]
+    commands: Vec<Value>,
+}
+impl_slack_response!(CommandListResponse);
+
+impl CommandListResponse {
+    fn names(self) -> Vec<String> {
+        let mut names = Vec::new();
+        for entry in self.commands {
+            let Some(name) = entry
+                .get("command")
+                .or_else(|| entry.get("name"))
+                .unwrap_or(&entry)
+                .as_str()
+            else {
+                continue;
+            };
+            let name = name.strip_prefix('/').unwrap_or(name);
+            if crate::composer::valid_command_name(name) {
+                names.push(format!("/{}", name.to_lowercase()));
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
 struct EmojiListResponse {
     ok: bool,
     error: Option<String>,
@@ -3466,13 +3520,75 @@ struct PostMessageResponse {
 }
 impl_slack_response!(PostMessageResponse);
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct SlashCommandResponse {
     pub ok: bool,
     pub error: Option<String>,
-    pub response: Option<String>,
     pub command: Option<String>,
     pub channel: Option<String>,
+    #[serde(default)]
+    response: Value,
+    #[serde(default)]
+    message: Value,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    blocks: Value,
+    #[serde(default)]
+    attachments: Value,
+}
+
+// Replies can contain private data, including reports. Never include them in logs.
+impl std::fmt::Debug for SlashCommandResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlashCommandResponse")
+            .field("ok", &self.ok)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SlashCommandResponse {
+    pub(crate) fn reply_text(&self) -> Option<String> {
+        if !self.ok {
+            return None;
+        }
+        let body = |value: &Value| match value {
+            Value::String(text) if !text.trim().is_empty() && text.trim() != "ok" => {
+                Some(text.clone())
+            }
+            Value::Object(object) => Self::message_text(
+                object.get("text").and_then(Value::as_str),
+                &value["blocks"],
+                &value["attachments"],
+            ),
+            _ => None,
+        };
+        body(&self.response)
+            .or_else(|| body(&self.message))
+            .or_else(|| Self::message_text(self.text.as_deref(), &self.blocks, &self.attachments))
+    }
+
+    fn message_text(text: Option<&str>, blocks: &Value, attachments: &Value) -> Option<String> {
+        if !blocks.is_array() && !attachments.is_array() {
+            return text.filter(|s| !s.trim().is_empty()).map(str::to_owned);
+        }
+        // Render structured content through the same normalizer as timeline posts.
+        // This projection never becomes a stored message or an unread event.
+        let mut message = SlackMessage {
+            text: text.map(str::to_owned),
+            blocks: blocks.as_array().map(|_| blocks.clone()),
+            attachments: attachments.as_array().map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                    .collect()
+            }),
+            ..Default::default()
+        };
+        message.refresh_canonical_content();
+        let reply = message.visible_text();
+        (!reply.trim().is_empty()).then_some(reply)
+    }
 }
 impl_slack_response!(SlashCommandResponse);
 

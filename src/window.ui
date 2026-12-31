@@ -977,10 +977,18 @@
                                                     </object>
                                                   </child>
                                                   <child>
+                                                    <object class="GtkButton" id="literal_send_button">
+                                                      <property name="visible">False</property>
+                                                      <property name="label" translatable="yes">Send as text</property>
+                                                      <property name="tooltip-text" translatable="yes">Post to the conversation without running the command (Alt+Enter)</property>
+                                                      <style><class name="flat"/><class name="caption"/></style>
+                                                    </object>
+                                                  </child>
+                                                  <child>
                                                     <object class="GtkButton" id="send_button">
                                                       <property name="hexpand">True</property>
                                                       <property name="halign">end</property>
-                                                      <property name="icon-name">mail-send-symbolic</property>
+                                                      <property name="icon-name">conduit-send-symbolic</property>
                                                       <property name="tooltip-text" translatable="yes">Send Message</property>
                                                       <style>
                                                         <class name="flat"/>
@@ -1292,10 +1300,18 @@
                                               </object>
                                             </child>
                                             <child>
+                                              <object class="GtkButton" id="thread_literal_send_button">
+                                                <property name="visible">False</property>
+                                                <property name="label" translatable="yes">Send as text</property>
+                                                <property name="tooltip-text" translatable="yes">Post to the conversation without running the command (Alt+Enter)</property>
+                                                <style><class name="flat"/><class name="caption"/></style>
+                                              </object>
+                                            </child>
+                                            <child>
                                               <object class="GtkButton" id="thread_send_button">
                                                 <property name="hexpand">True</property>
                                                 <property name="halign">end</property>
-                                                <property name="icon-name">mail-send-symbolic</property>
+                                                <property name="icon-name">conduit-send-symbolic</property>
                                                 <property name="tooltip-text" translatable="yes">Send Reply</property>
                                                 <style>
                                                   <class name="flat"/>

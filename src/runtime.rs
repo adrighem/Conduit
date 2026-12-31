@@ -343,6 +343,11 @@ impl RuntimeCommand {
                 RuntimeTaskLane::Interactive,
                 RuntimeAdmissionPolicy::durable_action(),
             ),
+            Self::DiscoverSlashCommands => RuntimeCommandDescriptor::request(
+                workspace(RuntimeOperation::SlashCommandDiscovery),
+                RuntimeTaskLane::Background,
+                RuntimeAdmissionPolicy::coalescible(RuntimeAdmissionKey::SlashCommands),
+            ),
             Self::DiscoverConversations => RuntimeCommandDescriptor::request(
                 workspace(RuntimeOperation::ConversationDiscovery),
                 RuntimeTaskLane::Background,
@@ -755,6 +760,7 @@ fn message_context_operation_context(location: &SearchMessageLocation) -> Operat
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeFailureCategory {
+    CommandPermission,
     Authentication,
     Network,
     RateLimited,
@@ -773,6 +779,39 @@ impl RuntimeFailure {
     pub fn from_error(error: &anyhow::Error) -> Self {
         for source in error.chain() {
             if let Some(slack) = source.downcast_ref::<crate::slack::SlackError>() {
+                if let SlackError::Api { method, code } = slack {
+                    if method == "chat.command" {
+                        let reason = match code.as_str() {
+                            "missing_scope:post" => Some("Slack requires the post permission (missing_scope). This sign-in can send messages but cannot run this command."),
+                            "missing_scope" => Some("Slack denied command execution (missing_scope)."),
+                            "not_allowed_token_type" => Some("Slack does not allow commands with this sign-in (not_allowed_token_type)."),
+                            _ => None,
+                        };
+                        if let Some(reason) = reason {
+                            return Self {
+                                category: RuntimeFailureCategory::CommandPermission,
+                                message: format!(
+                                    "{reason} Send as text posts the words without running them."
+                                ),
+                            };
+                        }
+                    }
+                    if method == "chat.command"
+                        && (slack.is_permission_denied()
+                            || matches!(
+                                code.as_str(),
+                                "not_allowed_token_type"
+                                    | "unknown_method"
+                                    | "command_not_found"
+                                    | "cant_invoke_command"
+                            ))
+                    {
+                        // Only display the fixed allowlisted error codes above, never arguments or raw response text.
+                        return Self::validation(format!(
+                            "Slack rejected the command ({code}). No text was posted."
+                        ));
+                    }
+                }
                 if slack.is_permission_denied() {
                     return Self::validation(
                         "Slack does not allow this action for this conversation.",
@@ -1014,6 +1053,8 @@ pub enum RuntimeEventKind {
     UserProfileLoadCompleted {
         user_id: String,
     },
+    SlashCatalogDenied,
+    SlashCommandsLoaded(Vec<String>),
     EmojiCatalogLoaded(HashMap<String, String>),
     WorkspaceThemeLoaded(crate::slack::SidebarTheme),
     /// Workspace icon URL from `team.info`, shown at the top of the navigation rail.
@@ -1202,6 +1243,10 @@ impl RuntimeEventKind {
             Self::UserProfileLoadCompleted { user_id } => {
                 OperationContext::new(RuntimeOperation::User, RuntimeTarget::User(user_id.clone()))
             }
+            Self::SlashCatalogDenied | Self::SlashCommandsLoaded(_) => OperationContext::new(
+                RuntimeOperation::SlashCommandDiscovery,
+                RuntimeTarget::Workspace,
+            ),
             Self::EmojiCatalogLoaded(_) => {
                 OperationContext::new(RuntimeOperation::Emoji, RuntimeTarget::Workspace)
             }
@@ -5396,6 +5441,31 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                 context.huddles,
             )
             .await?;
+        }
+        RuntimeCommand::DiscoverSlashCommands => {
+            // Some Slack sign-in methods do not expose the workspace catalog.
+            // A missing catalog must never block submission or change the draft.
+            if let Some(api) = context.slack.as_ref() {
+                match api.slash_commands().await {
+                    Ok(names) => context
+                        .events
+                        .send_event(RuntimeEventKind::SlashCommandsLoaded(names)),
+                    Err(SlackError::Api { code, .. })
+                        if matches!(
+                            code.as_str(),
+                            "not_allowed_token_type"
+                                | "missing_scope"
+                                | "unknown_method"
+                                | "access_denied"
+                        ) =>
+                    {
+                        context
+                            .events
+                            .send_event(RuntimeEventKind::SlashCatalogDenied)
+                    }
+                    Err(_) => {}
+                }
+            }
         }
         RuntimeCommand::DiscoverConversations => {
             let api = require_slack(context.slack)?;

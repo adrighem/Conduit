@@ -51,6 +51,7 @@ pub enum RuntimeCommand {
     Disconnect,
     RefreshConversations,
     UpdateAttentionPreferences(AttentionPreferences),
+    DiscoverSlashCommands,
     DiscoverConversations,
     JoinConversation {
         channel_id: String,
@@ -269,6 +270,7 @@ pub enum RuntimeOperation {
     Disconnect,
     Conversations,
     ConversationDiscovery,
+    SlashCommandDiscovery,
     OpenConversation,
     LeaveConversation,
     ConversationDetails,
@@ -384,6 +386,7 @@ impl std::fmt::Debug for OpaqueAdmissionTarget {
 pub enum RuntimeAdmissionKey {
     Authentication,
     Navigation(NavigationSlot),
+    SlashCommands,
     WorkspaceRefresh,
     ConversationDiscovery(ConversationDiscoveryScope),
     ActivityBackfill,

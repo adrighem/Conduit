@@ -3446,7 +3446,7 @@ fn composer_is_a_card_with_auto_height_and_no_resize_handle() {
 }
 
 #[test]
-fn submit_composer_guards_against_unsupported_slash_commands() {
+fn submit_composer_validates_commands_before_posting() {
     let source = include_str!("../window.rs");
     let submit = source
         .split_once("fn submit_composer")
@@ -3462,7 +3462,7 @@ fn submit_composer_guards_against_unsupported_slash_commands() {
         .expect("message posting should check runtime admission");
 
     assert!(slash_check < post_admission);
-    assert!(submit.contains("Unsupported slash command: /"));
+    assert!(submit.contains("Remove attachments before running a slash command."));
 }
 
 #[test]
@@ -4474,6 +4474,136 @@ pub(super) mod graphical {
             let again = load_viewer_image(&image, &path);
             assert_eq!(*again.borrow(), vec![Ok(())]);
             assert!(decodes.0.running().is_empty());
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn command_reply_report_is_selectable_and_scrollable() {
+        run_gtk_test(|| {
+            let reply:crate::slack::SlashCommandResponse=serde_json::from_value(serde_json::json!({
+                "ok":true,"response":{"response_type":"ephemeral","text":"*Hours for test*\nThis week: 2h & 5m"}
+            })).unwrap();
+            let dialog = command_reply_dialog(
+                "/report",
+                &reply.reply_text().unwrap(),
+                &MessageRenderContext::default(),
+            );
+            assert_eq!(dialog.heading().as_deref(), Some("/report reply"));
+            let scroll = dialog
+                .extra_child()
+                .unwrap()
+                .downcast::<gtk::ScrolledWindow>()
+                .unwrap();
+            let mut labels = crate::timeline::tests::descendants(scroll.upcast_ref())
+                .into_iter()
+                .filter_map(|widget| widget.downcast::<gtk::Label>().ok());
+            let label = labels.next().unwrap();
+            assert!(label.is_selectable());
+            assert!(label.text().contains("Hours for test"));
+            assert!(label.text().contains("2h & 5m"));
+        });
+    }
+
+    #[test]
+    fn slash_discovery_denial_is_silent_and_keeps_completion_and_manual_submission() {
+        run_gtk_test(|| {
+            let window = crate::window::media_popout::tests::graphical::test_window();
+            let imp = window.imp();
+            imp.workspace_id.replace(Some("TTEST".into()));
+            imp.workspace_team_id.replace(Some("TTEST".into()));
+            let target = ComposerTarget::Message;
+            imp.learned_commands.borrow_mut().insert("/example".into());
+            imp.message_entry.buffer().set_text("/exa");
+            window.refresh_composer_completion(target);
+            window.set_status("Existing status");
+            window.handle_runtime_event(
+                RuntimeEvent {
+                    meta: RuntimeEventMeta {
+                        session: SessionId(1),
+                        request: None,
+                        context: RuntimeCommand::DiscoverSlashCommands.operation_context(),
+                    },
+                    kind: RuntimeEventKind::SlashCatalogDenied,
+                },
+                1,
+            );
+            assert!(imp.slash_catalog_denied.get());
+            assert_eq!(imp.message_status_label.label().as_str(), "Existing status");
+            assert_eq!(text_view_text(&imp.message_entry), "/exa");
+            imp.command_refresh.set(None);
+            window.refresh_composer_completion(target);
+            assert!(imp.command_refresh.get().is_none());
+            assert!(window
+                .composer_completion(target)
+                .borrow()
+                .as_ref()
+                .is_some_and(|completion| completion.entries.iter().any(
+                    |entry| matches!(entry, ComposerCompletionEntry::Command(s) if s == "/example")
+                )));
+            imp.message_entry.buffer().set_text("/unlisted sample");
+            window.post_current_message();
+            let commands = imp
+                .test_runtime
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .take_interactive_commands();
+            assert!(commands.iter().any(|c|matches!(c,RuntimeCommand::ExecuteSlashCommand{command,..} if command=="/unlisted")));
+            assert!(!commands
+                .iter()
+                .any(|c| matches!(c, RuntimeCommand::PostMessage { .. })));
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn slash_literal_send_is_explicit_after_denial() {
+        run_gtk_test(|| {
+            let window = crate::window::media_popout::tests::graphical::test_window();
+            let imp = window.imp();
+            imp.workspace_id.replace(Some("TTEST".into()));
+            imp.workspace_team_id.replace(Some("TTEST".into()));
+            let take = || {
+                imp.test_runtime
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .take_interactive_commands()
+            };
+            take();
+            let buffer = imp.message_entry.buffer();
+            buffer.set_text("ordinary text");
+            assert!(!imp.literal_send_button.is_visible());
+            buffer.set_text("/demo-in");
+            assert!(imp.literal_send_button.is_visible());
+            window.post_current_message();
+            let commands = take();
+            assert!(
+                matches!(commands.as_slice(), [RuntimeCommand::ExecuteSlashCommand {command, ..}] if command == "/demo-in")
+            );
+            let error = crate::slack::SlackError::Api {
+                method: "chat.command".into(),
+                code: "missing_scope".into(),
+            };
+            let failure = RuntimeFailure::from_error(&anyhow::Error::new(error));
+            assert!(failure.message.contains("Send as text"));
+            window.handle_runtime_error(&commands[0].operation_context(), &failure);
+            let dialog = window
+                .visible_dialog()
+                .unwrap()
+                .downcast::<adw::AlertDialog>()
+                .unwrap();
+            assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+            assert!(dialog.has_response("open"));
+            dialog.force_close();
+            assert!(take().is_empty());
+            assert_eq!(text_view_text(&imp.message_entry), "/demo-in");
+            imp.literal_send_button.emit_clicked();
+            assert!(
+                matches!(take().as_slice(), [RuntimeCommand::PostMessage {text, channel_id, thread_ts:None, ..}] if text == "/demo-in" && channel_id == "C1")
+            );
+            assert!(!imp.literal_send_button.is_sensitive());
             window.destroy();
         });
     }

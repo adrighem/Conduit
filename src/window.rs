@@ -467,6 +467,8 @@ mod imp {
         #[template_child]
         pub send_button: TemplateChild<gtk::Button>,
         #[template_child]
+        pub literal_send_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub upload_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub upload_progress: TemplateChild<gtk::ProgressBar>,
@@ -543,6 +545,8 @@ mod imp {
         #[template_child]
         pub thread_send_button: TemplateChild<gtk::Button>,
         #[template_child]
+        pub thread_literal_send_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub close_thread_button: TemplateChild<gtk::Button>,
 
         pub runtime: RefCell<Option<AppRuntime>>,
@@ -569,6 +573,10 @@ mod imp {
         pub(super) conversation_picker_refresh: Cell<PickerRefreshGate>,
         pub(super) people_picker_refresh: Cell<PickerRefreshGate>,
         pub(super) people_picker_view: RefCell<Option<PeoplePickerView>>,
+        pub(super) slash_commands: RefCell<Vec<String>>,
+        pub(super) learned_commands: RefCell<std::collections::BTreeSet<String>>,
+        pub(super) slash_catalog_denied: Cell<bool>,
+        pub(super) command_refresh: Cell<Option<Instant>>,
         pub(super) completion_indexes: RefCell<CompletionIndexes>,
         pub(super) collapsed_sidebar_sections: RefCell<HashSet<SidebarSectionKind>>,
         pub(super) pending_last_conversation: RefCell<Option<LastConversation>>,
@@ -741,6 +749,11 @@ mod imp {
             obj.setup_callbacks();
             obj.setup_composer_cards();
             if std::env::var_os("CONDUIT_TEST_WORKSPACE").is_some() {
+                if let Ok(names) = std::env::var("CONDUIT_TEST_COMMANDS") {
+                    self.slash_commands
+                        .replace(names.split_whitespace().map(str::to_owned).collect());
+                    self.command_refresh.set(Some(Instant::now()));
+                }
                 let huddle_test = std::env::var_os("CONDUIT_TEST_HUDDLE").is_some();
                 let status_test = std::env::var_os("CONDUIT_TEST_STATUS_DIALOG").is_some();
                 let message_edit_test = std::env::var_os("CONDUIT_TEST_MESSAGE_EDIT").is_some();
@@ -1446,6 +1459,7 @@ const MAX_PENDING_MESSAGE_NOTIFICATIONS: usize = 128;
 
 #[derive(Debug, Clone)]
 enum ComposerCompletionToken {
+    Command,
     Emoji(EmojiToken),
     Mention(MentionToken),
     Channel(ChannelToken),
@@ -1453,6 +1467,7 @@ enum ComposerCompletionToken {
 
 #[derive(Debug, Clone, PartialEq)]
 enum ComposerCompletionEntry {
+    Command(String),
     Emoji(EmojiEntry),
     Mention(MentionCandidate),
     Channel(ChannelCandidate),
@@ -1675,6 +1690,13 @@ fn composer_completion_row(entry: &ComposerCompletionEntry) -> gtk::ListBoxRow {
     content.set_margin_end(8);
 
     match entry {
+        ComposerCompletionEntry::Command(name) => {
+            let label = gtk::Label::new(Some(name));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            content.append(&label);
+            row.update_property(&[gtk::accessible::Property::Label(name)]);
+        }
         ComposerCompletionEntry::Emoji(entry) => {
             let preview = composer_emoji_preview(entry);
             let label = gtk::Label::new(Some(&format!(":{}:  {}", entry.name, entry.label)));
@@ -1761,6 +1783,7 @@ fn composer_completion_description(
 ) -> String {
     let position = format!("{} of {}", index + 1, total);
     match entry {
+        ComposerCompletionEntry::Command(name) => format!("Command suggestion {position}: {name}"),
         ComposerCompletionEntry::Emoji(entry) => {
             format!(
                 "Emoji suggestion {position}: :{}:, {}",
@@ -3674,6 +3697,36 @@ fn actively_reading_channel(
     window_active && selected_channel == Some(channel_id)
 }
 
+fn command_reply_dialog(
+    command: &str,
+    text: &str,
+    context: &MessageRenderContext,
+) -> adw::AlertDialog {
+    let label = gtk::Label::builder()
+        .selectable(true)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .xalign(0.0)
+        .yalign(0.0)
+        .max_width_chars(64)
+        .build();
+    label.set_markup(&crate::message_markup::mrkdwn_to_pango(text, context));
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(360)
+        .child(&label)
+        .build();
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("{command} reply"))
+        .extra_child(&scroll)
+        .close_response("close")
+        .default_response("close")
+        .build();
+    dialog.add_response("close", &gettext("Close"));
+    dialog
+}
+
 fn attention_notification_should_deliver(
     window_active: bool,
     selected_channel: Option<&str>,
@@ -5168,9 +5221,11 @@ impl ConduitWindow {
                     window.navigation_toggle_changed(group);
                 }
             });
-        self.connect_widget(&imp.refresh_button.get(), |window| {
-            window.refresh_conversations()
-        });
+        for target in [ComposerTarget::Message, ComposerTarget::Thread] {
+            self.connect_widget(&self.literal_send_button(target), move |window| {
+                window.submit_composer_as(target, true);
+            });
+        }
         self.connect_widget(&imp.send_button.get(), |window| {
             window.post_current_message()
         });
@@ -6218,6 +6273,13 @@ impl ConduitWindow {
         }
     }
 
+    fn literal_send_button(&self, target: ComposerTarget) -> gtk::Button {
+        match target {
+            ComposerTarget::Message => self.imp().literal_send_button.get(),
+            ComposerTarget::Thread => self.imp().thread_literal_send_button.get(),
+        }
+    }
+
     fn composer_send_button(&self, target: ComposerTarget) -> gtk::Button {
         match target {
             ComposerTarget::Message => self.imp().send_button.get(),
@@ -6234,6 +6296,7 @@ impl ConduitWindow {
 
     fn set_composer_submission_sensitive(&self, target: ComposerTarget, sensitive: bool) {
         self.composer_send_button(target).set_sensitive(sensitive);
+        self.literal_send_button(target).set_sensitive(sensitive);
         self.composer_upload_button(target).set_sensitive(sensitive);
         self.composer_attachment_host(target)
             .set_sensitive(sensitive);
@@ -6276,6 +6339,12 @@ impl ConduitWindow {
 
     fn sync_message_edit_presentation(&self, target: ComposerTarget, editing: bool) {
         self.refresh_composer_placeholders();
+        self.literal_send_button(target).set_visible(
+            !editing
+                && text_view_text(&self.composer_text_view(target))
+                    .trim_start()
+                    .starts_with('/'),
+        );
         self.refresh_composer_tool_sensitivity(target);
         let imp = self.imp();
         match target {
@@ -7710,8 +7779,15 @@ impl ConduitWindow {
         });
 
         let weak_window = self.downgrade();
-        text_view.buffer().connect_changed(move |_| {
+        text_view.buffer().connect_changed(move |buffer| {
             if let Some(window) = weak_window.upgrade() {
+                let mut first = buffer.start_iter();
+                while !first.is_end() && first.char().is_whitespace() {
+                    first.forward_char();
+                }
+                window.literal_send_button(target).set_visible(
+                    window.message_edit_target() != Some(target) && first.char() == '/',
+                );
                 window.refresh_composer_completion(target);
             }
         });
@@ -7840,7 +7916,36 @@ impl ConduitWindow {
             .borrow_mut()
             .as_mut()
             .and_then(|completion| completion.matches.take());
-        let (token, entries) = if let Some(token) = mention_token {
+        let query = crate::composer::slash_command_query(&text, caret)
+            .filter(|_| self.message_edit_target() != Some(target));
+        let (token, entries) = if let Some(query) = query {
+            let imp = self.imp();
+            if !imp.slash_catalog_denied.get()
+                && imp
+                    .command_refresh
+                    .get()
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(300))
+                && self.send_command(RuntimeCommand::DiscoverSlashCommands)
+            {
+                imp.command_refresh.set(Some(Instant::now()));
+            }
+            matches = None;
+            let known = imp.slash_commands.borrow();
+            let learned = imp.learned_commands.borrow();
+            let entries = if learned.contains(&query) || known.contains(&query) {
+                vec![]
+            } else {
+                learned
+                    .iter()
+                    .chain(known.iter().filter(|name| !learned.contains(*name)))
+                    .filter(|name| name.starts_with(&query))
+                    .take(COMPOSER_COMPLETION_LIMIT)
+                    .cloned()
+                    .map(ComposerCompletionEntry::Command)
+                    .collect()
+            };
+            (Some(ComposerCompletionToken::Command), entries)
+        } else if let Some(token) = mention_token {
             let index = self.cached_mention_index();
             let entries = search_mention_index(
                 &index,
@@ -7884,6 +7989,7 @@ impl ConduitWindow {
             (token.map(ComposerCompletionToken::Emoji), entries)
         };
         let completion_list_label = match token {
+            Some(ComposerCompletionToken::Command) => "Slash commands",
             Some(ComposerCompletionToken::Mention(_)) => "Mention suggestions",
             Some(ComposerCompletionToken::Channel(_)) => "Channel suggestions",
             _ => "Emoji suggestions",
@@ -7996,6 +8102,21 @@ impl ConduitWindow {
         let buffer = text_view.buffer();
         let text = text_view_text(&text_view);
         match selection {
+            (ComposerCompletionToken::Command, ComposerCompletionEntry::Command(name)) => {
+                let Some(query) = crate::composer::slash_command_query(
+                    &text,
+                    buffer.cursor_position().max(0) as usize,
+                ) else {
+                    return;
+                };
+                if !name.starts_with(&query) {
+                    return;
+                }
+                buffer.begin_user_action();
+                buffer.delete(&mut buffer.start_iter(), &mut buffer.end_iter());
+                buffer.insert_at_cursor(&format!("{name} "));
+                buffer.end_user_action();
+            }
             (ComposerCompletionToken::Emoji(token), ComposerCompletionEntry::Emoji(entry)) => {
                 let (updated, caret) = replace_emoji_token(&text, &token, &entry.name);
                 let replacement = updated
@@ -8097,6 +8218,14 @@ impl ConduitWindow {
         let draft = self.composer_rich_draft(target);
         let empty = draft.text.is_empty() && draft.attachments.is_empty();
         let is_editing_this_target = self.message_edit_target() == Some(target);
+        if !is_editing_this_target
+            && draft.text.trim_start().starts_with('/')
+            && matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter)
+            && state & gtk::accelerator_get_default_mod_mask() == gtk::gdk::ModifierType::ALT_MASK
+        {
+            self.submit_composer_as(target, true);
+            return glib::Propagation::Stop;
+        }
         match message_edit_key_action(key, state, empty, is_editing_this_target) {
             MessageEditKeyAction::Start if self.start_message_edit(target) => {
                 return glib::Propagation::Stop;
@@ -8555,6 +8684,16 @@ impl ConduitWindow {
                     imp.pending_profile_user_id.borrow_mut().take();
                 }
             }
+            RuntimeEventKind::SlashCatalogDenied => {
+                // Discovery is optional. Only an explicit submission should
+                // report a command failure or offer the Slack handoff.
+                self.imp().slash_catalog_denied.set(true);
+            }
+            RuntimeEventKind::SlashCommandsLoaded(names) => {
+                self.imp().slash_catalog_denied.set(false);
+                self.imp().slash_commands.replace(names);
+                self.invalidate_composer_completions();
+            }
             RuntimeEventKind::EmojiCatalogLoaded(emojis) => self.replace_custom_emojis(emojis),
             RuntimeEventKind::WorkspaceThemeLoaded(theme) => self.apply_workspace_theme(&theme),
             RuntimeEventKind::WorkspaceIconLoaded(url) => {
@@ -8686,8 +8825,12 @@ impl ConduitWindow {
                 channel_id,
                 command,
                 thread_ts,
-                response: _,
+                response,
             } => {
+                self.imp()
+                    .learned_commands
+                    .borrow_mut()
+                    .insert(command.clone());
                 self.complete_submitted_draft(&channel_id, thread_ts.as_deref());
                 if self.mutation_target_is_active(&channel_id, thread_ts.as_deref()) {
                     let target = if thread_ts.is_some() {
@@ -8696,7 +8839,17 @@ impl ConduitWindow {
                         ComposerTarget::Message
                     };
                     self.set_composer_submission_sensitive(target, true);
-                    self.set_status(&format!("Executed {}", command));
+                    if self.realtime_status().phase != RealtimePhase::Online {
+                        self.reload_visible_messages();
+                    }
+                    self.set_status(&format!("Slack accepted {command}"));
+                }
+                // A private reply cannot be recovered by refreshing channel history.
+                // Keep it out of the timeline, notifications and persistent storage.
+                if let Some(text) = response.reply_text() {
+                    let context = self.message_html_context(thread_ts.as_deref());
+                    let dialog = command_reply_dialog(&command, &text, &context);
+                    dialog.present(Some(self));
                 }
             }
             RuntimeEventKind::MessageUpdateCompleted {
@@ -9682,6 +9835,16 @@ impl ConduitWindow {
     }
 
     fn submit_composer(&self, target: ComposerTarget) {
+        self.submit_composer_as(target, false);
+    }
+
+    fn submit_composer_as(&self, target: ComposerTarget, literal: bool) {
+        if literal
+            && (!self.literal_send_button(target).is_visible()
+                || !self.literal_send_button(target).is_sensitive())
+        {
+            return;
+        }
         if self.message_edit_target() == Some(target) {
             self.submit_message_edit();
             return;
@@ -9701,11 +9864,12 @@ impl ConduitWindow {
             }
         };
         let draft = self.composer_rich_draft(target);
-        let slash_command = match validate_slash_command(&draft.text) {
-            SlashCommandValidation::Unsupported { name, .. } => {
-                self.set_status(&format!("Unsupported slash command: /{}", name));
-                return;
-            }
+        // Never automatically publish failed command arguments to a channel.
+        let slash_command = match if literal {
+            SlashCommandValidation::NotACommand
+        } else {
+            validate_slash_command(&draft.text)
+        } {
             SlashCommandValidation::MissingArguments { usage } => {
                 self.set_status(&format!("Usage: {usage}"));
                 return;
@@ -9733,6 +9897,12 @@ impl ConduitWindow {
         }
 
         if let Some(cmd) = slash_command {
+            if !draft.attachments.is_empty() {
+                self.set_status(&gettext(
+                    "Remove attachments before running a slash command.",
+                ));
+                return;
+            }
             if !self.remember_submitted_draft(&channel_id, thread_ts.as_deref(), &submitted) {
                 return;
             }
@@ -10835,6 +11005,10 @@ impl ConduitWindow {
         imp.pending_image_assets.borrow_mut().clear();
         imp.failed_image_assets.borrow_mut().clear();
         imp.recovering_image_assets.borrow_mut().clear();
+        imp.slash_commands.borrow_mut().clear();
+        imp.learned_commands.borrow_mut().clear();
+        imp.command_refresh.set(None);
+        imp.slash_catalog_denied.set(false);
         *imp.custom_emojis.borrow_mut() = Arc::default();
         self.set_composer_canonical_text(ComposerTarget::Message, "");
         self.set_composer_canonical_text(ComposerTarget::Thread, "");
@@ -11278,6 +11452,48 @@ impl ConduitWindow {
         self.queue_activity_refresh();
     }
 
+    fn offer_command_handoff(&self, channel: &str, target: ComposerTarget, error: &str) {
+        let Some(team) = self.imp().workspace_team_id.borrow().clone() else {
+            return;
+        };
+        let Some(url) = crate::slack_link::command_channel_url(&team, channel) else {
+            return;
+        };
+        let text = text_view_text(&self.composer_text_view(target));
+        let Some(command) = crate::composer::parse_slash_command(&text) else {
+            return;
+        };
+        let name = format!("/{}", command.name);
+        let dialog=adw::AlertDialog::builder()
+            .heading(gettext("Run the command in Slack?"))
+            .body(format!("{error}\n\nCopy the command and open this conversation in Slack, then paste and send it there. Your draft stays here."))
+            .default_response("cancel")
+            .close_response("cancel")
+            .build();
+        dialog.add_response("cancel", &gettext("Keep draft"));
+        dialog.add_response("open", &gettext("Copy and open Slack"));
+        dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
+        let weak = self.downgrade();
+        let channel = channel.to_owned();
+        dialog.connect_response(Some("open"), move |_, _| {
+            let Some(w) = weak.upgrade() else { return };
+            if w.imp().workspace_team_id.borrow().as_ref() != Some(&team)
+                || w.visible_channel_id().as_deref() != Some(channel.as_str())
+                || text_view_text(&w.composer_text_view(target)) != text
+            {
+                w.set_status(&gettext("Conversation or draft changed. Nothing copied."));
+                return;
+            }
+            // Only a confirmed handoff contributes a suggestion. The session
+            // list stores just names and is cleared on workspace reset.
+            w.imp().learned_commands.borrow_mut().insert(name.clone());
+            w.display().clipboard().set_text(&text);
+            w.open_external_link(&url);
+            w.set_status(&gettext("Command copied. Paste and send it in Slack."));
+        });
+        dialog.present(Some(self));
+    }
+
     fn handle_runtime_error(&self, context: &OperationContext, failure: &RuntimeFailure) {
         let error = failure.message.as_str();
         match runtime_failure_recovery_for_failure(context, failure) {
@@ -11391,6 +11607,11 @@ impl ConduitWindow {
                         ComposerTarget::Message
                     };
                     self.set_composer_submission_sensitive(target, true);
+                    if context.operation == RuntimeOperation::ExecuteSlashCommand
+                        && failure.category == RuntimeFailureCategory::CommandPermission
+                    {
+                        self.offer_command_handoff(&channel_id, target, error);
+                    }
                     self.set_status(error);
                 }
             }

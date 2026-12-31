@@ -1325,56 +1325,75 @@ fn execute_slash_command_params_formats_command_and_options() {
 }
 
 #[test]
+fn slash_command_catalog_detects_unfamiliar_workspace_commands() {
+    let catalog: CommandListResponse = serde_json::from_value(serde_json::json!({
+        "ok":true,"commands":[{"command":"/demo-in"},{"name":"future_command"},"/DEMO-IN",{"command":"/bad arg"},null]
+    })).unwrap();
+    assert_eq!(catalog.names(), ["/demo-in", "/future_command"]);
+}
+
+#[test]
 fn execute_slash_command_posts_to_chat_command_endpoint() {
-    let server = Server::http("127.0.0.1:0").expect("mock Slack server should start");
-    let address = server.server_addr();
-    let received = thread::spawn(move || {
-        let mut request = server.recv().expect("mock Slack request should arrive");
-        let mut body = String::new();
-        request
-            .as_reader()
-            .read_to_string(&mut body)
-            .expect("mock Slack request body should be readable");
-        assert_eq!(request.url(), "/api/chat.command");
-        request
-            .respond(
-                Response::from_string(
-                    r#"{"ok":true,"response":"ok","command":"/giphy","channel":"C123"}"#,
-                )
-                .with_header(
-                    Header::from_bytes("Content-Type", "application/json")
-                        .expect("content type header should be valid"),
-                ),
-            )
-            .expect("mock Slack response should be sent");
-        body
-    });
-    let mut api = SlackApi::new(user_test_token());
-    api.api_base_url = format!("http://{address}/api");
+    for (command, arguments, thread_ts) in [
+        ("/giphy", "cat dance", Some("1710000000.000100")),
+        ("/demo-in", "", None),
+        ("/demo-out", "", None),
+        ("/report", "all", None),
+        ("/report", "@Ada", None),
+        ("/demo-state", "all", None),
+        ("/custom_command", "First & second", None),
+    ] {
+        let server = Server::http("127.0.0.1:0").expect("mock Slack server should start");
+        let address = server.server_addr();
+        let received =
+            thread::spawn(move || {
+                let mut request = server.recv().expect("mock Slack request should arrive");
+                let mut body = String::new();
+                request
+                    .as_reader()
+                    .read_to_string(&mut body)
+                    .expect("mock Slack request body should be readable");
+                assert_eq!(request.url(), "/api/chat.command");
+                let reply = if arguments == "@Ada" {
+                    json!({"response_type":"ephemeral", "text":"Synthetic report for @Ada"})
+                } else {
+                    json!("ok")
+                };
+                let response = serde_json::json!({
+                    "ok":true,"response":reply,"command":command,"channel":"C123"
+                });
+                request
+                    .respond(Response::from_string(response.to_string()).with_header(
+                        Header::from_bytes("Content-Type", "application/json").unwrap(),
+                    ))
+                    .expect("mock Slack response should be sent");
+                body
+            });
+        let mut api = SlackApi::new(user_test_token());
+        api.api_base_url = format!("http://{address}/api");
 
-    let response = tokio::runtime::Runtime::new()
-        .expect("test runtime should start")
-        .block_on(api.execute_slash_command(
-            "C123",
-            "/giphy",
-            "cat dance",
-            Some("1710000000.000100"),
-        ))
-        .expect("slash command should execute");
+        let response = tokio::runtime::Runtime::new()
+            .expect("test runtime should start")
+            .block_on(api.execute_slash_command("C123", command, arguments, thread_ts))
+            .expect("slash command should execute");
 
-    assert!(response.ok);
-    assert_eq!(response.command.as_deref(), Some("/giphy"));
-    let body = received.join().expect("mock Slack server should finish");
-    let form = url::form_urlencoded::parse(body.as_bytes())
-        .into_owned()
-        .collect::<HashMap<_, _>>();
-    assert_eq!(form.get("channel").map(String::as_str), Some("C123"));
-    assert_eq!(form.get("command").map(String::as_str), Some("/giphy"));
-    assert_eq!(form.get("text").map(String::as_str), Some("cat dance"));
-    assert_eq!(
-        form.get("thread_ts").map(String::as_str),
-        Some("1710000000.000100")
-    );
+        assert!(response.ok);
+        assert_eq!(response.command.as_deref(), Some(command));
+        if arguments == "@Ada" {
+            assert_eq!(
+                response.reply_text().as_deref(),
+                Some("Synthetic report for @Ada")
+            );
+        }
+        let body = received.join().expect("mock Slack server should finish");
+        let form = url::form_urlencoded::parse(body.as_bytes())
+            .into_owned()
+            .collect::<HashMap<_, _>>();
+        assert_eq!(form.get("channel").map(String::as_str), Some("C123"));
+        assert_eq!(form.get("command").map(String::as_str), Some(command));
+        assert_eq!(form.get("text").map(String::as_str), Some(arguments));
+        assert_eq!(form.get("thread_ts").map(String::as_str), thread_ts);
+    }
 }
 
 #[test]

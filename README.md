@@ -350,6 +350,40 @@ navigation.
 Workspace-scoped links must match the connected workspace. Ordinary Slack HTTPS
 links remain in the browser unless Slack or the browser hands off a `slack://` URI.
 
+### Slash commands
+
+Type `/` at the start of a message to look up workspace commands. Type a prefix
+to filter suggestions and press Tab to complete a name. Add arguments if needed,
+then press Enter to submit. A complete command also works without the picker.
+
+Conduit requests Slack's command catalog at most once every five minutes while
+using completion. The lookup sends no draft text. Suggestions also include commands
+Slack accepted during this workspace session. Both discovery and execution depend
+on Slack's support for the signed-in client. A missing catalog does not prevent
+trying a command. Conduit never retries a rejected command as a public message.
+
+If Slack refuses to run commands for your sign-in, choose **Copy and open Slack**.
+Conduit puts the full command, including arguments, on the system clipboard and
+opens the conversation in Slack. Paste it into the channel composer and send it
+there. The URL contains only workspace and conversation IDs. Clipboard managers
+may retain a copy. **Keep draft** leaves both your clipboard and browser alone.
+Conduit retains the draft in either case. Clear it after sending in Slack.
+
+Slack can reject discovery with `not_allowed_token_type` and independently
+require `post` for execution. The [chat:write scope](https://docs.slack.dev/reference/scopes/chat.write/)
+covers sending messages. The [commands scope](https://docs.slack.dev/reference/scopes/commands/)
+lets apps register their own commands. Socket Mode handles incoming events.
+
+To post a slash-prefixed message literally, choose **Send as text** or press
+**Alt+Enter**. Everyone who can read the conversation can see the arguments.
+Posting text does not invoke the Slack integration.
+
+If Slack returns a reply with the command, Conduit shows it in a scrollable,
+selectable dialog. Closing the dialog discards that local copy. Replies that Slack
+publishes as regular messages appear in the conversation. A successful command
+acknowledgement alone does not include a private reply, and channel history
+cannot recover a private response delivered only to another Slack client.
+
 ### Keyboard shortcuts
 
 | Action | Shortcut |
