@@ -50,6 +50,7 @@ def verify_install_plan(build_root: Path) -> None:
             f"{{datadir}}/icons/hicolor/{size}x{size}/apps/{APPLICATION_ID}.png"
             in destinations
         )
+    assert f"{{datadir}}/icons/hicolor/scalable/apps/{APPLICATION_ID}-tray-symbolic.svg" in destinations
     for relative_path in LEGACY_ICON_PATHS:
         assert f"{{datadir}}/{relative_path}" not in destinations
 

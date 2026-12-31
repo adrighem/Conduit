@@ -644,6 +644,7 @@ mod imp {
         pipeline_counter_sampler: RefCell<Option<glib::SourceId>>,
         notification_generations: RefCell<HashMap<String, u64>>,
         next_notification_generation: Cell<u64>,
+        tray: RefCell<Option<crate::tray::Tray>>,
     }
 
     impl ConduitApplication {
@@ -729,6 +730,10 @@ mod imp {
             object_path: &str,
         ) -> Result<(), glib::Error> {
             self.parent_dbus_register(connection, object_path)?;
+            match crate::tray::register(connection, self.obj().as_ref()) {
+                Ok(tray) => *self.tray.borrow_mut() = Some(tray),
+                Err(err) => eprintln!("Tray unavailable: {err}"),
+            }
             let registration =
                 crate::gnome_search_provider::register(connection, self.obj().as_ref())?;
             self.search_provider_registration
@@ -740,6 +745,9 @@ mod imp {
         fn dbus_unregister(&self, connection: &gio::DBusConnection, object_path: &str) {
             if let Some(registration) = self.search_provider_registration.borrow_mut().take() {
                 let _ = connection.unregister_object(registration);
+            }
+            if let Some(tray) = self.tray.borrow_mut().take() {
+                tray.unregister(connection);
             }
             self.parent_dbus_unregister(connection, object_path);
         }
@@ -892,8 +900,9 @@ impl ConduitApplication {
         self.configure_icon_theme();
 
         let window = self
-            .active_window()
-            .and_then(|window| window.downcast::<ConduitWindow>().ok())
+            .windows()
+            .into_iter()
+            .find_map(|w| w.downcast::<ConduitWindow>().ok())
             .unwrap_or_else(|| ConduitWindow::new(self));
         window.set_auth_debug(debug_auth);
         if connect {
@@ -914,8 +923,9 @@ impl ConduitApplication {
 
     fn flush_active_window_state(&self) {
         if let Some(window) = self
-            .active_window()
-            .and_then(|window| window.downcast::<ConduitWindow>().ok())
+            .windows()
+            .into_iter()
+            .find_map(|w| w.downcast::<ConduitWindow>().ok())
         {
             window.flush_persistent_state();
         }

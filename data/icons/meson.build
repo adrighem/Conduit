@@ -27,3 +27,10 @@ meson.add_install_script(
   files('cleanup-legacy-branding.py'),
   get_option('datadir'),
 )
+
+# The panel needs a theme-colored silhouette at small sizes.
+tray_icon_dir = 'hicolor' / 'scalable' / 'apps'
+install_data(
+  tray_icon_dir / ('@0@-tray-symbolic.svg').format(application_id),
+  install_dir: get_option('datadir') / 'icons' / tray_icon_dir
+)
