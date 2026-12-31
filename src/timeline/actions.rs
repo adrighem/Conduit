@@ -35,6 +35,8 @@ pub(crate) enum TimelineAction {
         add: bool,
     },
     ForwardMessage(String),
+    QuoteMessage(String),
+    OpenMessageInSlack(String),
     /// Load one of the user's own messages into the composer to edit it.
     EditMessage(String),
     /// Ask to delete one of the user's own messages.

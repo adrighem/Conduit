@@ -4133,7 +4133,23 @@ impl ConduitWindow {
             TimelineAction::OpenMedia(item) => self.open_media_viewer(item),
             TimelineAction::OpenThread(ts) => {
                 if let Some(channel_id) = self.visible_channel_id() {
-                    self.open_thread(&channel_id, &ts);
+                    let root = {
+                        let view = self.imp().workspace.view.borrow();
+                        view.channel_messages(&channel_id)
+                            .iter()
+                            .find(|m| m.ts == ts)
+                            .and_then(|m| m.thread_root_ts())
+                            .unwrap_or(&ts)
+                            .to_owned()
+                    };
+                    if self.selected_thread_ts().as_deref() != Some(&root)
+                        || !self.thread_pane().is_open()
+                    {
+                        self.open_thread(&channel_id, &root);
+                    }
+                    if self.selected_thread_ts().as_deref() == Some(&root) {
+                        self.focus_reply();
+                    }
                 }
             }
             TimelineAction::ToggleReaction { ts, name, add } => {
@@ -4153,6 +4169,14 @@ impl ConduitWindow {
                         self.remember_recent_reaction(&canonical);
                     }
                 }
+            }
+            TimelineAction::OpenMessageInSlack(ts) => {
+                if let Some(channel_id) = self.visible_channel_id() {
+                    self.send_command(RuntimeCommand::ResolveMessagePermalink { channel_id, ts });
+                }
+            }
+            TimelineAction::QuoteMessage(ts) => {
+                self.quote_message(ComposerTarget::Message, &ts);
             }
             TimelineAction::ForwardMessage(ts) => {
                 if let Some(channel_id) = self.visible_channel_id() {
@@ -5903,6 +5927,16 @@ impl ConduitWindow {
         widget.connect_clicked(move |_| {
             if let Some(window) = weak_window.upgrade() {
                 callback(&window);
+            }
+        });
+    }
+
+    fn focus_reply(&self) {
+        self.imp().thread_entry.grab_focus();
+        let weak = self.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(w) = weak.upgrade().filter(|w| w.thread_pane().is_open()) {
+                w.imp().thread_entry.grab_focus();
             }
         });
     }
@@ -10549,6 +10583,44 @@ impl ConduitWindow {
         }
     }
 
+    fn quote_message(&self, target: ComposerTarget, ts: &str) {
+        let Some(channel) = self.visible_channel_id() else {
+            return;
+        };
+        let Some(message) = self.find_message(&channel, ts) else {
+            self.set_status(&gettext("Message is no longer loaded"));
+            return;
+        };
+        let view = self.composer_text_view(target);
+        if self.message_edit_is_active() || !view.is_editable() || !view.is_sensitive() {
+            self.set_status(&gettext(
+                "Finish editing or sending before quoting a message.",
+            ));
+            return;
+        }
+        let text = message.visible_text();
+        let text = text.trim();
+        if text.is_empty() {
+            self.set_status(&gettext("Message has no text to quote"));
+            return;
+        }
+        self.ensure_composer_format_tags(target);
+        let buffer = view.buffer();
+        buffer.begin_user_action();
+        let mut end = buffer.end_iter();
+        if !end.starts_line() {
+            buffer.insert(&mut end, "\n");
+        }
+        let start = end.offset();
+        buffer.insert(&mut end, text);
+        buffer.apply_tag_by_name(COMPOSER_QUOTE_TAG, &buffer.iter_at_offset(start), &end);
+        buffer.insert(&mut end, "\n");
+        buffer.place_cursor(&end);
+        buffer.end_user_action();
+        view.grab_focus();
+        view.scroll_mark_onscreen(&buffer.get_insert());
+    }
+
     fn copy_message_text(&self, channel_id: &str, ts: &str) {
         let Some(message) = self.find_message(channel_id, ts) else {
             self.set_status("Message is no longer loaded");
@@ -14079,6 +14151,11 @@ impl ConduitWindow {
                     return;
                 };
                 match action {
+                    // Slack threads have one root. Reply on any child stays in this pane.
+                    TimelineAction::OpenThread(_) => window.focus_reply(),
+                    TimelineAction::QuoteMessage(ts) => {
+                        window.quote_message(ComposerTarget::Thread, &ts)
+                    }
                     // Replies are edited in the thread's own composer.
                     TimelineAction::EditMessage(ts) => {
                         window.edit_message_from_menu(ComposerTarget::Thread, &ts);
