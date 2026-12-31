@@ -65,6 +65,19 @@ This mailbox is not connected to a production runtime event pump. Conduit still 
 bootstrap adapter or Amazon Chime signalling and media bridge, so production native joining remains
 unavailable.
 
+## Native media checks
+
+System playback exposes one remote video track through `GStreamerMediaEngine::remote_video_picture()` on the GTK thread. Bind it after starting the session and remove the picture when the session ends. Audio can start without waiting for a video frame. The screen sender caps input at 30 fps and 1920 × 1080, preserving lower capture rates and smaller windows.
+
+The following checks use generated media. They need no Slack account, microphone, camera, or desktop capture permission.
+
+```sh
+cargo test --features native-media,screen-share voice_only_opus_reaches_playback_without_video
+xvfb-run -a env CONDUIT_GRAPHICAL_TESTS=1 GDK_BACKEND=x11 GSK_RENDERER=cairo GSETTINGS_BACKEND=memory GTK_A11Y=none cargo test --features native-media,screen-share native_remote_video_renders_low_rate_screen_share
+```
+
+The graphical check sends a synthetic 320 × 180 stream at 15 fps through the screen encoder, RTP packetization, VP8 decoder and GTK picture. It exercises local playback only.
+
 ## Generic signalling and teardown
 
 The optional generic signalling path bounds bootstrap material before retaining it. Meeting,
@@ -163,7 +176,7 @@ If the application reports missing runtime components, verify the required plugi
 ```sh
 for element in \
   webrtcbin webrtcdsp webrtcechoprobe \
-  opusenc opusdec vp8enc vp8dec pipewiresrc
+  opusenc opusdec vp8enc vp8dec pipewiresrc videorate gtk4paintablesink
 do
   gst-inspect-1.0 "$element" >/dev/null || exit 1
 done
