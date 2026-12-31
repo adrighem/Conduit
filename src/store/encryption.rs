@@ -11,7 +11,7 @@ use super::{database_path, Result, StoreError};
 use crate::config::{APPLICATION_ID, ENCRYPTED_STATE};
 
 type Key = [u8; 32];
-pub(super) static KEY: OnceLock<Key> = OnceLock::new();
+pub(super) static KEY: OnceLock<Option<Key>> = OnceLock::new();
 
 pub(super) fn enabled(directory: &Path) -> bool {
     directory.ends_with(ENCRYPTED_STATE)
@@ -21,7 +21,10 @@ pub(super) fn reader_key(directory: &Path) -> Result<Option<&'static Key>> {
     if !enabled(directory) {
         return Ok(None);
     }
-    KEY.get().map(Some).ok_or(StoreError::HistoryLocked)
+    KEY.get()
+        .and_then(Option::as_ref)
+        .map(Some)
+        .ok_or(StoreError::HistoryLocked)
 }
 
 pub(super) fn writer_key(directory: &Path) -> Result<Option<&'static Key>> {
@@ -35,13 +38,29 @@ pub(super) fn writer_key(directory: &Path) -> Result<Option<&'static Key>> {
         .write(true)
         .open(directory.join("key.lock"))?;
     lock.lock()?;
-    if KEY.get().is_none() {
+    remember_unlock(&KEY, || {
         let entry =
             Entry::new(APPLICATION_ID, "history-key-v1").map_err(|_| StoreError::HistoryLocked)?;
-        let key = load_key(&entry, &database_path(directory))?;
-        KEY.get_or_init(|| key);
-    }
+        load_key(&entry, &database_path(directory))
+    })?;
     reader_key(directory)
+}
+
+// Called under the file lock. A dismissed Secret Service dialog must not
+// reopen on the next background write. A restart allows another attempt.
+fn remember_unlock(slot: &OnceLock<Option<Key>>, load: impl FnOnce() -> Result<Key>) -> Result<()> {
+    if slot.get().is_none() {
+        let key = match load() {
+            Ok(key) => Some(key),
+            Err(StoreError::HistoryLocked) => None,
+            Err(error) => return Err(error),
+        };
+        let _ = slot.set(key);
+    }
+    slot.get()
+        .and_then(Option::as_ref)
+        .map(|_| ())
+        .ok_or(StoreError::HistoryLocked)
 }
 
 fn load_key(entry: &Entry, database: &Path) -> Result<Key> {
@@ -80,7 +99,7 @@ pub(super) fn unlock(connection: &Connection, key: &Key) -> Result<()> {
     connection.pragma_update(None, "temp_store", "MEMORY")?;
     connection
         .query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
-        .map_err(|_| StoreError::HistoryLocked)
+        .map_err(StoreError::from)
 }
 
 #[cfg(test)]
@@ -88,6 +107,19 @@ mod tests {
     use super::*;
     use crate::store::tests::temp_cache_dir;
     use keyring::mock::MockCredential;
+
+    #[test]
+    fn cancelled_unlock_is_not_retried_on_the_next_write() {
+        let slot = OnceLock::new();
+        assert!(matches!(
+            remember_unlock(&slot, || Err(StoreError::HistoryLocked)),
+            Err(StoreError::HistoryLocked)
+        ));
+        assert!(matches!(
+            remember_unlock(&slot, || panic!("prompted again")),
+            Err(StoreError::HistoryLocked)
+        ));
+    }
 
     #[test]
     fn only_a_new_database_can_provision_a_key() {

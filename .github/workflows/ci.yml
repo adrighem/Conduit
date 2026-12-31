@@ -61,6 +61,7 @@ jobs:
             libgstreamer1.0-dev \
             libgtk-4-dev \
             libgtksourceview-5-dev \
+            libssl-dev \
             meson \
             ninja-build \
             pkg-config \

@@ -4165,7 +4165,18 @@ fn activity_items_persist_replace_and_reload_without_unread_state() {
 }
 
 #[test]
-fn encrypted_history_round_trips_without_replacing_either_cache() {
+fn bundled_sqlcipher_matches_the_sqlite_upgrade() {
+    let conn = Connection::open_in_memory().unwrap();
+    let cipher: String = conn
+        .query_row("PRAGMA cipher_version", [], |row| row.get(0))
+        .unwrap();
+    eprintln!("SQLCipher {cipher}, SQLite {}", rusqlite::version());
+    assert!(rusqlite::version_number() >= 3_055_000);
+    assert!(!cipher.is_empty());
+}
+
+#[test]
+fn encrypted_history_round_trips_and_rebuilds_corrupt_data() {
     let root = temp_cache_dir("encrypted");
     let directory = root.join(crate::config::ENCRYPTED_STATE);
     std::fs::create_dir_all(root.join("state")).unwrap();
@@ -4177,7 +4188,7 @@ fn encrypted_history_round_trips_without_replacing_either_cache() {
         encryption::reader_key(&directory),
         Err(StoreError::HistoryLocked)
     ));
-    encryption::KEY.set([42; 32]).unwrap();
+    encryption::KEY.set(Some([42; 32])).unwrap();
     let store = WorkspaceStore::new(directory.clone(), "T123:U123");
     runtime().block_on(async {
         store
@@ -4218,15 +4229,11 @@ fn encrypted_history_round_trips_without_replacing_either_cache() {
     }
     drop(store);
     let wrong = Connection::open(&path).unwrap();
-    assert!(matches!(
-        encryption::unlock(&wrong, &[7; 32]),
-        Err(StoreError::HistoryLocked)
-    ));
+    assert_eq!(
+        encryption::unlock(&wrong, &[7; 32]).unwrap_err().category(),
+        StoreErrorCategory::CorruptData
+    );
     drop(wrong);
-    assert!(matches!(
-        recreate_derived_cache(&directory),
-        Err(StoreError::HistoryLocked)
-    ));
     let reopened = WorkspaceStore::new(directory.clone(), "T123:U123");
     let history = runtime()
         .block_on(reopened.load_history("C1"))
@@ -4235,5 +4242,22 @@ fn encrypted_history_round_trips_without_replacing_either_cache() {
     assert_eq!(history[0].text.as_deref(), Some(sample));
     assert_eq!(std::fs::read(original).unwrap(), b"original");
     drop(reopened);
+
+    // Independent directory so no store worker holds this test cache open.
+    let broken = root.join("broken").join(crate::config::ENCRYPTED_STATE);
+    std::fs::create_dir_all(&broken).unwrap();
+    let db = database_path(&broken);
+    std::fs::write(&db, vec![0x55; 4096]).unwrap();
+    let rebuilt = open_database(&broken).unwrap();
+    validate_schema_v2(&rebuilt).unwrap();
+    rebuilt
+        .execute_batch("DROP TABLE sync_metadata; CREATE TABLE sync_metadata(bad TEXT);")
+        .unwrap();
+    drop(rebuilt);
+    validate_schema_v2(&open_database(&broken).unwrap()).unwrap();
+    assert!(Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+        .is_err());
     std::fs::remove_dir_all(root).unwrap();
 }

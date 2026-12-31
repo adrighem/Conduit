@@ -2267,10 +2267,9 @@ fn validate_schema_v2(connection: &Connection) -> Result<()> {
 }
 
 fn recreate_derived_cache(directory: &Path) -> Result<()> {
-    // SQLCipher can report a key mismatch as a corrupt database.
-    if encryption::enabled(directory) {
-        return Err(StoreError::HistoryLocked);
-    }
+    // Never discard an encrypted cache while Secret Service is unavailable.
+    // Once unlocked, corrupt data follows the same rebuild path as plaintext.
+    encryption::reader_key(directory)?;
     let database = database_path(directory);
     for path in [
         database.clone(),
