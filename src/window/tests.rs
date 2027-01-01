@@ -5924,6 +5924,114 @@ pub(super) mod graphical {
         });
     }
 
+    #[test]
+    fn hover_bar_leaves_the_text_of_a_message_with_an_author_line_readable() {
+        run_gtk_test(|| {
+            let window = reply_test_window();
+            window.set_default_size(1300, 700);
+            window.open_thread("C1", "1.0");
+            // Newest first: the second reply follows the first without an
+            // author line.
+            let replies = ["follow-up reply", "first reply"]
+                .iter()
+                .zip(["3.0", "2.0"]);
+            let replies = replies
+                .map(|(text, ts)| {
+                    Arc::new(SlackMessage {
+                        subtype: None,
+                        text: Some(text.to_string()),
+                        ..reply_test_message(ts, Some("1.0"))
+                    })
+                })
+                .collect::<Vec<_>>();
+            window.populate_thread(
+                "C1",
+                "1.0",
+                Arc::new(replies),
+                TimelineScrollBehavior::StickToBottom,
+            );
+            let pane = window.imp().thread_pane.get();
+            let text_label = |needle: &str| {
+                widget_tree(&pane)
+                    .into_iter()
+                    .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+                    .find(|label| label.is_mapped() && label.height() > 0 && label.text() == needle)
+            };
+            let bounds = |widget: &gtk::Widget| {
+                let bounds = widget.compute_bounds(&pane).expect("bounds in the pane");
+                (bounds.y(), bounds.y() + bounds.height())
+            };
+            let hover_bar = || {
+                widget_tree(&pane).into_iter().find(|widget| {
+                    widget.has_css_class("card") && widget.is_mapped() && widget.height() > 0
+                })
+            };
+            // Hovers the row of `needle` and returns the bar's top and bottom.
+            let hover = |needle: &'static str| {
+                wait_for(2000, "the reply text", String::new, || {
+                    text_label(needle).is_some()
+                });
+                let label = text_label(needle).expect("reply text");
+                let mut row = label.parent();
+                while let Some(widget) = row.clone() {
+                    for motion in controllers::<gtk::EventControllerMotion>(&widget) {
+                        motion.emit_by_name::<()>("enter", &[&1.0_f64, &1.0_f64]);
+                    }
+                    if widget == *pane.upcast_ref::<gtk::Widget>() {
+                        break;
+                    }
+                    row = widget.parent();
+                }
+                let text_top = bounds(label.upcast_ref()).0;
+                wait_for(2000, "the hover bar", String::new, || {
+                    hover_bar().is_some_and(|bar| (bounds(&bar).0 - text_top).abs() < 60.0)
+                });
+                bounds(&hover_bar().expect("hover bar"))
+            };
+
+            let (_, bar_bottom) = hover("first reply");
+            let (first_top, first_bottom) =
+                bounds(text_label("first reply").expect("text").upcast_ref());
+            // The bar ends where the text starts with the default font. Other
+            // fonts shift that by a few pixels, so allow a quarter of a line.
+            assert!(
+                bar_bottom - first_top <= (first_bottom - first_top) / 4.0,
+                "the bar ends at {bar_bottom}, the text spans {first_top} to {first_bottom}"
+            );
+
+            // The thread pane is narrow, so the bar offers "Add reaction..."
+            // without the recent reactions.
+            let bar = hover_bar().expect("hover bar");
+            let shown = |class: &str| {
+                widget_tree(&bar)
+                    .into_iter()
+                    .filter(|widget| widget.has_css_class(class) && widget.is_mapped())
+                    .count()
+            };
+            assert!(pane.width() < crate::timeline::quick_actions::QUICK_BAR_COMPACT_BELOW);
+            assert_eq!(shown("quick-reaction"), 0);
+            assert!(widget_tree(&bar).into_iter().any(|widget| {
+                widget.is_mapped() && widget.tooltip_text().as_deref() == Some("Add reaction...")
+            }));
+            crate::timeline::quick_actions::set_quick_bar_compact(
+                bar.downcast_ref().expect("bar box"),
+                false,
+            );
+            wait_for(2000, "the recent reactions", String::new, || {
+                shown("quick-reaction") > 0
+            });
+
+            // Without an author line the bar has to cover the first line, but
+            // it stays clear of the message above.
+            let (bar_top, _) = hover("follow-up reply");
+            assert!(
+                bar_top >= first_bottom - 2.0,
+                "the bar starts at {bar_top}, the text above ends at {first_bottom}"
+            );
+            window.destroy();
+        });
+    }
+
     fn reply_test_window() -> ConduitWindow {
         let window = crate::window::media_popout::tests::graphical::test_window();
         // Drafts and posts are scoped to a workspace.
