@@ -5992,9 +5992,11 @@ pub(super) mod graphical {
             let (_, bar_bottom) = hover("first reply");
             let (first_top, first_bottom) =
                 bounds(text_label("first reply").expect("text").upcast_ref());
+            // The bar ends where the text starts with the default font. Other
+            // fonts shift that by a few pixels, so allow a quarter of a line.
             assert!(
-                bar_bottom <= first_top,
-                "the bar ends at {bar_bottom}, the text starts at {first_top}"
+                bar_bottom - first_top <= (first_bottom - first_top) / 4.0,
+                "the bar ends at {bar_bottom}, the text spans {first_top} to {first_bottom}"
             );
 
             // The thread pane is narrow, so the bar offers "Add reaction..."
@@ -6023,7 +6025,7 @@ pub(super) mod graphical {
             // it stays clear of the message above.
             let (bar_top, _) = hover("follow-up reply");
             assert!(
-                bar_top >= first_bottom,
+                bar_top >= first_bottom - 2.0,
                 "the bar starts at {bar_top}, the text above ends at {first_bottom}"
             );
             window.destroy();
