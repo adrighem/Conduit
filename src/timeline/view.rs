@@ -384,6 +384,11 @@ pub(super) fn popdown_current_popover(current_popover: &RefCell<Option<gtk::Popo
     }
 }
 
+/// How far the hover bar sits above the top of its row's content. With an
+/// author line the bar then ends where the message text starts, so it covers
+/// the author line and the row padding, never the text.
+const QUICK_BAR_RAISE: f32 = 11.0;
+
 fn schedule_quick_bar_hide(
     source: &'static str,
     hover_generation: &Rc<Cell<u64>>,
@@ -1381,7 +1386,7 @@ impl NativeTimelineView {
                 let x = (bounds.x() + bounds.width() - bar_w as f32 - 8.0)
                     .max(4.0)
                     .min(max_x.max(4.0));
-                let y = bounds.y().max(0.0).min(max_y);
+                let y = (bounds.y() - QUICK_BAR_RAISE).max(0.0).min(max_y);
                 Some(gtk::gdk::Rectangle::new(
                     x.round() as i32,
                     y.round() as i32,
