@@ -385,6 +385,7 @@ pub struct SlackApi {
     api_http: Client,
     pub(crate) api_base_url: String,
     access_token: String,
+    renewal: Option<Arc<renewal::Renewal>>,
     browser_cookie_d: Option<String>,
     user_agent: Option<String>,
     rate_limit_hits: Arc<AtomicU32>,
@@ -828,6 +829,7 @@ impl SlackApi {
                 .build()
                 .expect("valid Slack API HTTP client configuration"),
             api_base_url: SLACK_API_BASE_URL.to_string(),
+            renewal: None,
             access_token: token.access_token,
             browser_cookie_d: token.browser_cookie_d,
             user_agent: token.user_agent,
@@ -1507,7 +1509,7 @@ impl SlackApi {
             ));
         }
         let request = if preview_download_needs_auth(url) {
-            self.authenticated_request(Method::GET, url)
+            self.authenticated_request(Method::GET, url).await?
         } else {
             self.http.get(url)
         };
@@ -1570,7 +1572,7 @@ impl SlackApi {
         ensure_trusted_slack_download_url(url)?;
         let response = send_tracked_slack_request(
             "download_media",
-            self.authenticated_request(Method::GET, url),
+            self.authenticated_request(Method::GET, url).await?,
         )
         .await
         .context("failed to download Slack media")?
@@ -1677,7 +1679,7 @@ impl SlackApi {
         progress(DownloadProgressUpdate::new(0.05, "Starting download"));
         let response = send_tracked_slack_request(
             "download_attachment",
-            self.authenticated_request(Method::GET, url),
+            self.authenticated_request(Method::GET, url).await?,
         )
         .await
         .context("failed to download Slack attachment")?
@@ -2057,6 +2059,7 @@ impl SlackApi {
             let response = send_tracked_slack_request(
                 method,
                 self.authenticated_request(Method::POST, &url)
+                    .await?
                     .timeout(API_REQUEST_TIMEOUT)
                     .form(&form),
             )
@@ -2206,7 +2209,25 @@ impl SlackApi {
         Ok(workspace_api_base_url)
     }
 
-    fn authenticated_request(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
+    pub(crate) fn enable_renewal(
+        &mut self,
+        token: StoredToken,
+        persist: impl Fn(&StoredToken) -> anyhow::Result<()> + Send + Sync + 'static,
+    ) {
+        if token.browser_cookie_d.is_none()
+            && token.refresh_token.is_some()
+            && token.client_id.is_some()
+            && token.expires_at.is_some()
+        {
+            self.renewal = Some(Arc::new(renewal::Renewal::new(token, persist)));
+        }
+    }
+
+    async fn authenticated_request(
+        &self,
+        method: Method,
+        url: &str,
+    ) -> Result<reqwest::RequestBuilder> {
         // Only body-less GETs may use the redirect-following client; anything
         // with a body may carry `token=` and must stay on the same origin.
         let client = if method == Method::GET {
@@ -2214,7 +2235,11 @@ impl SlackApi {
         } else {
             &self.api_http
         };
-        let mut request = client.request(method, url).bearer_auth(&self.access_token);
+        let request = client.request(method, url);
+        let mut request = match &self.renewal {
+            Some(session) => request.bearer_auth(session.bearer().await?),
+            None => request.bearer_auth(&self.access_token),
+        };
 
         if let Some(cookie) = self
             .browser_cookie_d
@@ -2234,7 +2259,7 @@ impl SlackApi {
             request = request.header(USER_AGENT, user_agent);
         }
 
-        request
+        Ok(request)
     }
 }
 
@@ -3537,6 +3562,7 @@ fn thread_replies_in_history_order(mut messages: Vec<SlackMessage>) -> Vec<Slack
 }
 
 mod canvas;
+mod renewal;
 pub(crate) use canvas::CanvasInfo;
 #[cfg(test)]
 pub(crate) use canvas::MAX_CANVAS_BYTES;

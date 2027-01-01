@@ -59,6 +59,8 @@ impl SlackApi {
         let mut response = send_tracked_slack_request(
             "download_canvas",
             self.authenticated_request(Method::GET, url)
+                .await
+                .map_err(|_| CanvasError::Network)?
                 .timeout(CANVAS_DOWNLOAD_TIMEOUT),
         )
         .await
