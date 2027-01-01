@@ -375,8 +375,13 @@ fn rank_workspace_search_matches(query: &str, matches: Vec<SearchMatch>) -> Vec<
     ranked.into_iter().map(|(_, _, item)| item).collect()
 }
 
+type BotProfiles = Arc<
+    std::sync::Mutex<HashMap<String, Arc<tokio::sync::OnceCell<crate::models::SlackBotProfile>>>>,
+>;
+
 #[derive(Clone)]
 pub struct SlackApi {
+    bot_profiles: BotProfiles,
     /// General client for unauthenticated or header-only GETs (asset
     /// downloads, upload URLs); follows redirects to public HTTPS hosts.
     http: Client,
@@ -828,6 +833,7 @@ impl SlackApi {
                 .build()
                 .expect("valid Slack API HTTP client configuration"),
             api_base_url: SLACK_API_BASE_URL.to_string(),
+            bot_profiles: Default::default(),
             access_token: token.access_token,
             browser_cookie_d: token.browser_cookie_d,
             user_agent: token.user_agent,
@@ -1511,18 +1517,37 @@ impl SlackApi {
         self.download_preview_asset(&url).await
     }
 
-    async fn bot_avatar_url(&self, id: &str) -> Result<String> {
+    /// Share a successful bots.info lookup between name and icon requests.
+    /// The cache belongs to one Slack connection, and failed requests can retry.
+    pub(crate) async fn bot_profile(&self, id: &str) -> Result<crate::models::SlackBotProfile> {
         if !crate::models::valid_bot_id(id) {
             return Err(SlackError::validation("Invalid bot ID"));
         }
-        let response: BotInfoResponse = self
-            .post_form("bots.info", &[("bot", id.to_owned())])
-            .await?;
-        response
-            .bot
-            .as_ref()
-            .filter(|bot| bot.id.as_deref() == Some(id))
-            .and_then(crate::models::SlackBotProfile::avatar_url)
+        let entry = self
+            .bot_profiles
+            .lock()
+            .expect("bot cache lock")
+            .entry(id.to_owned())
+            .or_default()
+            .clone();
+        entry
+            .get_or_try_init(|| async {
+                let response: BotInfoResponse = self
+                    .post_form("bots.info", &[("bot", id.to_owned())])
+                    .await?;
+                response
+                    .bot
+                    .filter(|bot| bot.id.as_deref() == Some(id))
+                    .ok_or_else(|| SlackError::validation("Missing Slack bot profile"))
+            })
+            .await
+            .cloned()
+    }
+
+    async fn bot_avatar_url(&self, id: &str) -> Result<String> {
+        self.bot_profile(id)
+            .await?
+            .avatar_url()
             .filter(|url| is_trusted_avatar_url(url))
             .map(str::to_owned)
             .ok_or_else(|| SlackError::validation("No Slack bot avatar available"))

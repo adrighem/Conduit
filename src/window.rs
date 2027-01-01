@@ -8545,6 +8545,9 @@ impl ConduitWindow {
             RuntimeEventKind::RealtimeStatusChanged(status) => self.set_realtime_status(status),
             RuntimeEventKind::WorkspaceRefreshRequested => self.refresh_conversations(),
             RuntimeEventKind::Huddle(event) => self.handle_huddle_event(event),
+            RuntimeEventKind::BotNameLoaded { user_id, name } => {
+                self.populate_user_names(HashMap::from([(user_id, name)]));
+            }
             RuntimeEventKind::UserProfileLoadCompleted { user_id } => {
                 self.refresh_profile_dialog(&user_id);
                 let imp = self.imp();

@@ -343,6 +343,27 @@ fn giphy_command_message_keeps_title_image_context_and_user_through_cache() {
 }
 
 #[test]
+fn missing_bot_name_loads_after_cache_roundtrip_without_becoming_a_user() {
+    let message = cached_roundtrip(SlackMessage {
+        ts: "1.0".into(),
+        bot_id: Some("B123".into()),
+        ..Default::default()
+    });
+    assert_eq!(crate::rendering::extract_user_ids(&message), vec!["B123"]);
+    let old = test_context();
+    let mut ctx = old.clone();
+    Arc::make_mut(&mut ctx.user_names).insert("B123".into(), "Example Bot".into());
+    assert_eq!(
+        ctx.fallback_app_name(&message).as_deref(),
+        Some("Example Bot")
+    );
+    assert_eq!(ctx.display_user_id(&message), None);
+    assert!(ctx.delta_from(&old).affects(&message, &ctx.custom_emojis));
+    let named = cached_roundtrip(giphy_command_message());
+    assert_eq!(named.missing_bot_name_id(), None);
+}
+
+#[test]
 fn app_message_author_prefers_known_invoking_person_only() {
     let message = cached_roundtrip(giphy_command_message());
     let mut ctx = test_context();

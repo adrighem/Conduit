@@ -853,6 +853,7 @@ pub(crate) fn build_timeline_message_widget_with_root(
                     .cloned()
                     .or_else(|| context.user_names.get(user_id).cloned())
             })
+            .or_else(|| context.fallback_app_name(message))
             .unwrap_or_else(|| message.author_label());
 
         let author_label = Label::new(None);

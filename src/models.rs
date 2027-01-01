@@ -1399,6 +1399,22 @@ impl SlackMessage {
         self.ts == thread_ts || self.thread_root_ts() == Some(thread_ts)
     }
 
+    /// Older cached messages retain the canonical bot ID but no wire profile.
+    pub(crate) fn missing_bot_name_id(&self) -> Option<&str> {
+        match &self.author {
+            MessageAuthor::App {
+                bot_id: Some(id),
+                display_name,
+                ..
+            } if (display_name.trim().is_empty() || display_name == "Slack app")
+                && valid_bot_id(id) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
     pub fn author_label(&self) -> String {
         if self.content_version == MESSAGE_CONTENT_VERSION {
             return self.author.display_name().to_string();
