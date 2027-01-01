@@ -1893,6 +1893,48 @@ impl WorkspaceViewState {
         self.thread.take().is_some()
     }
 
+    /// A jump from Activity or search may be displaying a historical slice.
+    /// Only a confirmed local send in this pane should leave that slice.
+    pub(crate) fn reveal_sent_message(
+        &mut self,
+        channel_id: &str,
+        message_ts: &str,
+        thread_ts: Option<&str>,
+    ) -> bool {
+        let (live, context, focus) = if let Some(root) = thread_ts {
+            let Some(thread) = self
+                .thread
+                .as_mut()
+                .filter(|t| t.channel_id == channel_id && t.ts == root)
+            else {
+                return false;
+            };
+            (
+                &thread.messages,
+                &mut thread.context_messages,
+                &mut thread.focus_ts,
+            )
+        } else {
+            if self.visible_channel_id() != Some(channel_id) {
+                return false;
+            }
+            let Some(history) = self.channels.get_mut(channel_id) else {
+                return false;
+            };
+            (
+                &history.messages,
+                &mut history.context_messages,
+                &mut history.focus_ts,
+            )
+        };
+        if !live.iter().any(|message| message.ts == message_ts) {
+            return false;
+        }
+        *context = None;
+        *focus = Some(message_ts.to_owned());
+        true
+    }
+
     pub(crate) fn focus_message(&mut self, location: &SearchMessageLocation) -> bool {
         if self.visible_channel_id() != Some(location.channel_id()) {
             return false;
@@ -4259,6 +4301,72 @@ mod tests {
         assert!(state.focus_message(&current));
         state.open_thread("C1", "1");
         assert_eq!(state.thread_focus_ts(), None);
+    }
+
+    #[test]
+    fn activity_reply_reveals_live_group_and_rejects_late_context() {
+        let mut state = WorkspaceViewState::default();
+        state.select_conversation("C1");
+        state.set_sidebar_mode(SidebarMode::Activity);
+        apply_fresh(&mut state, "C1", vec![message("10", "latest")]);
+        let location = SearchMessageLocation::new("C1", "2", None).unwrap();
+        assert!(state.focus_message(&location));
+        assert!(state.apply_message_context(&location, vec![message("2", "target").into()]));
+        state.apply_timeline_changes(
+            &TimelineTarget::Channel("C1".into()),
+            &[MessageChange::Upsert(Box::new(message("11", "sent")))],
+        );
+        assert!(state.has_channel_context("C1"));
+        assert!(!state.reveal_sent_message("C1", "12", None));
+        assert!(state.has_channel_context("C1"));
+        assert!(state.reveal_sent_message("C1", "11", None));
+        assert!(!state.has_channel_context("C1"));
+        assert_eq!(state.sidebar_mode(), SidebarMode::Activity);
+        let messages = state.channel_messages_shared("C1");
+        assert_eq!(
+            state
+                .take_channel_focus_for_render("C1", &messages)
+                .as_deref(),
+            Some("11")
+        );
+        assert_eq!(state.take_channel_focus_for_render("C1", &messages), None);
+        assert!(!state.apply_message_context(&location, vec![message("2", "stale").into()]));
+        state.select_conversation("C2");
+        assert!(!state.reveal_sent_message("C1", "11", None));
+        assert_eq!(state.visible_channel_id(), Some("C2"));
+    }
+
+    #[test]
+    fn activity_reply_in_thread_preserves_group_context() {
+        let mut state = WorkspaceViewState::default();
+        state.select_conversation("C1");
+        let parent = SearchMessageLocation::new("C1", "2", None).unwrap();
+        assert!(state.focus_message(&parent));
+        assert!(state.apply_message_context(&parent, vec![message("2", "root").into()]));
+        state.open_thread("C1", "2");
+        state.apply_thread("C1", "2", vec![message("2", "root")], false, None, false);
+        let location = SearchMessageLocation::new("C1", "3", Some("2")).unwrap();
+        assert!(state.focus_message(&location));
+        assert!(state.apply_message_context(&location, vec![message("3", "old reply").into()]));
+        let mut reply = message("11", "sent");
+        reply.thread_ts = Some("2".into());
+        state.apply_timeline_changes(
+            &TimelineTarget::Thread {
+                channel_id: "C1".into(),
+                thread_ts: "2".into(),
+            },
+            &[MessageChange::Upsert(Box::new(reply))],
+        );
+        assert!(!state.reveal_sent_message("C1", "11", Some("4")));
+        assert!(state.reveal_sent_message("C1", "11", Some("2")));
+        let messages = state.current_thread_messages_shared();
+        assert_eq!(
+            state
+                .take_thread_focus_for_render("C1", "2", &messages)
+                .as_deref(),
+            Some("11")
+        );
+        assert!(state.has_channel_context("C1"));
     }
 
     #[test]

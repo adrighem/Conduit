@@ -5247,6 +5247,75 @@ pub(super) mod graphical {
     }
 
     #[test]
+    fn activity_reply_shows_confirmed_message_without_reselecting_group() {
+        run_gtk_test(|| {
+            use crate::models::{SearchMessageLocation, SlackMessage};
+            use crate::timeline::tests::pump_until;
+            let window = crate::window::media_popout::tests::graphical::test_window();
+            let make_msg = |ts: &str, text: &str| {
+                let mut msg = SlackMessage {
+                    ts: ts.into(),
+                    user: Some("UTEST".into()),
+                    text: Some(text.into()),
+                    ..Default::default()
+                };
+                msg.refresh_canonical_content();
+                msg
+            };
+            {
+                let mut view = window.imp().workspace.view.borrow_mut();
+                view.set_sidebar_mode(crate::workspace_state::SidebarMode::Activity);
+                view.apply_history(
+                    "C1",
+                    vec![make_msg("200.0", "Confirmed group reply")],
+                    false,
+                    None,
+                    false,
+                    false,
+                );
+                let location = SearchMessageLocation::new("C1", "100.0", None).unwrap();
+                assert!(view.focus_message(&location));
+                assert!(view.apply_message_context(
+                    &location,
+                    vec![make_msg("100.0", "Historical mention").into()]
+                ));
+            }
+            let visible = |text: &str| {
+                let timeline = window.imp().native_timeline_view.borrow();
+                let mut stack = vec![timeline
+                    .as_ref()
+                    .unwrap()
+                    .list_view
+                    .clone()
+                    .upcast::<gtk::Widget>()];
+                while let Some(widget) = stack.pop() {
+                    if widget.is_mapped()
+                        && widget
+                            .downcast_ref::<gtk::Label>()
+                            .is_some_and(|label| label.text().contains(text))
+                    {
+                        return true;
+                    }
+                    let mut child = widget.first_child();
+                    while let Some(current) = child {
+                        child = current.next_sibling();
+                        stack.push(current);
+                    }
+                }
+                false
+            };
+            window.rerender_current_main_messages();
+            pump_until(3000, || visible("Historical mention"));
+            assert!(visible("Historical mention"));
+            assert!(!visible("Confirmed group reply"));
+            window.animate_sent_message_completion("C1", "200.0", None);
+            pump_until(3000, || visible("Confirmed group reply"));
+            assert!(visible("Confirmed group reply"));
+            window.close();
+        });
+    }
+
+    #[test]
     fn conversation_view_stack_opens_on_messages_with_the_tab_bar_hidden() {
         run_gtk_test(|| {
             crate::http_client::ensure_tls_crypto_provider();

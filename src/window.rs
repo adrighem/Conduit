@@ -10717,6 +10717,22 @@ impl ConduitWindow {
         message_ts: &str,
         thread_ts: Option<&str>,
     ) {
+        if self
+            .imp()
+            .workspace
+            .view
+            .borrow_mut()
+            .reveal_sent_message(channel_id, message_ts, thread_ts)
+        {
+            if thread_ts.is_some() {
+                self.queue_ui_invalidations(UiInvalidations::THREAD);
+            } else {
+                // A pending jump to the original Activity item must not win.
+                self.imp().conversation_opening.borrow_mut().reset();
+                self.queue_ui_invalidations(UiInvalidations::MAIN);
+            }
+            return;
+        }
         let Some(message) = self.find_message(channel_id, message_ts) else {
             return;
         };
