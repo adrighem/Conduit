@@ -5863,6 +5863,67 @@ pub(super) mod graphical {
         });
     }
 
+    #[test]
+    fn window_controls_stay_visible_with_the_thread_pane_open() {
+        run_gtk_test(|| {
+            let window = reply_test_window();
+            let split = window.imp().thread_split.get();
+            let shown_controls = || {
+                widget_tree(&window)
+                    .into_iter()
+                    .filter_map(|widget| widget.downcast::<gtk::WindowControls>().ok())
+                    .filter(|controls| controls.is_mapped() && !controls.is_empty())
+                    .collect::<Vec<_>>()
+            };
+            let in_thread_pane = |controls: &gtk::WindowControls| {
+                split
+                    .sidebar()
+                    .is_some_and(|pane| controls.is_ancestor(&pane))
+            };
+
+            let observed = || {
+                shown_controls()
+                    .iter()
+                    .map(|controls| {
+                        format!(
+                            "{:?} in thread pane: {}",
+                            controls.side(),
+                            in_thread_pane(controls)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let only_in = |thread_pane: bool| {
+                let shown = shown_controls();
+                shown.len() == 1 && in_thread_pane(&shown[0]) == thread_pane
+            };
+
+            wait_for(
+                2000,
+                "controls in the conversation header",
+                observed,
+                || only_in(false),
+            );
+
+            // The thread pane takes the window edge, so its header bar has to
+            // show the controls the conversation header bar gives up.
+            window.open_thread("C1", "1.0");
+            wait_for(2000, "controls in the thread header", observed, || {
+                only_in(true)
+            });
+
+            split.set_show_sidebar(false);
+            wait_for(
+                2000,
+                "controls back in the conversation header",
+                observed,
+                || only_in(false),
+            );
+            window.destroy();
+        });
+    }
+
     fn reply_test_window() -> ConduitWindow {
         let window = crate::window::media_popout::tests::graphical::test_window();
         // Drafts and posts are scoped to a workspace.
