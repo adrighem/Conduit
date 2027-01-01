@@ -712,6 +712,10 @@ impl NativeTimelineView {
                                     .is_some_and(|(_, thread_ts)| thread_ts.is_none()),
                             },
                         );
+                        set_quick_bar_compact(
+                            &quick_bar,
+                            overlay.width() < QUICK_BAR_COMPACT_BELOW,
+                        );
                         quick_bar.set_visible(true);
                         overlay.queue_allocate();
                     }

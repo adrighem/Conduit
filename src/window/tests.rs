@@ -5928,6 +5928,7 @@ pub(super) mod graphical {
     fn hover_bar_leaves_the_text_of_a_message_with_an_author_line_readable() {
         run_gtk_test(|| {
             let window = reply_test_window();
+            window.set_default_size(1300, 700);
             window.open_thread("C1", "1.0");
             // Newest first: the second reply follows the first without an
             // author line.
@@ -5995,6 +5996,28 @@ pub(super) mod graphical {
                 bar_bottom <= first_top,
                 "the bar ends at {bar_bottom}, the text starts at {first_top}"
             );
+
+            // The thread pane is narrow, so the bar offers "Add reaction..."
+            // without the recent reactions.
+            let bar = hover_bar().expect("hover bar");
+            let shown = |class: &str| {
+                widget_tree(&bar)
+                    .into_iter()
+                    .filter(|widget| widget.has_css_class(class) && widget.is_mapped())
+                    .count()
+            };
+            assert!(pane.width() < crate::timeline::quick_actions::QUICK_BAR_COMPACT_BELOW);
+            assert_eq!(shown("quick-reaction"), 0);
+            assert!(widget_tree(&bar).into_iter().any(|widget| {
+                widget.is_mapped() && widget.tooltip_text().as_deref() == Some("Add reaction...")
+            }));
+            crate::timeline::quick_actions::set_quick_bar_compact(
+                bar.downcast_ref().expect("bar box"),
+                false,
+            );
+            wait_for(2000, "the recent reactions", String::new, || {
+                shown("quick-reaction") > 0
+            });
 
             // Without an author line the bar has to cover the first line, but
             // it stays clear of the message above.
