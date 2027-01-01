@@ -23,6 +23,7 @@ pub(super) fn attach_message_click(
     bar: &Box,
     hovered: &Rc<RefCell<Option<HoveredMessage>>>,
     actions: &ActionSlot,
+    pending: Rc<RefCell<Option<gtk::glib::SourceId>>>,
 ) {
     use gtk::{gdk, glib};
     // Observe both presses before a selectable label can claim the sequence.
@@ -67,7 +68,6 @@ pub(super) fn attach_message_click(
     controller.set_propagation_phase(gtk::PropagationPhase::Capture);
     let pressed = Cell::new(None::<(f64, f64)>);
     let last_position = Cell::new((0.0, 0.0));
-    let pending = Rc::new(RefCell::new(None::<glib::SourceId>));
     let hovered = Rc::downgrade(hovered);
     let bar = bar.downgrade();
     controller.connect_event(move |controller, event| {

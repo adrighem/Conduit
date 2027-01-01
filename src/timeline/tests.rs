@@ -3249,6 +3249,89 @@ mod graphical {
     }
 
     #[test]
+    fn clicked_actions_stay_on_original_message_across_hover() {
+        run_gtk_test(|| {
+            for in_thread in [false, true] {
+                let view = NativeTimelineView::new();
+                view.set_opens_threads(!in_thread);
+                view.set_read_mark_target("C1", in_thread.then_some("1.0"));
+                let copied = Rc::new(RefCell::new(Vec::new()));
+                let log = copied.clone();
+                view.set_on_action(move |a| {
+                    if let TimelineAction::CopyMessageLink(ts) = a {
+                        log.borrow_mut().push(ts)
+                    }
+                });
+                let window = gtk::Window::new();
+                window.set_default_size(700, 600);
+                window.set_child(Some(view.widget()));
+                present_and_wait_for_layout(&window);
+                let messages = ["1700000000.000100", "1700000001.000200"].map(|ts| {
+                    std::sync::Arc::new(SlackMessage {
+                        ts: ts.into(),
+                        user: Some("U1".into()),
+                        text: Some("test message".into()),
+                        ..Default::default()
+                    })
+                });
+                view.set_messages(&messages, &test_context(), None);
+                pump_until(1500, || bound_row_widgets(&view).len() == 2);
+                let rows = bound_row_widgets(&view);
+                let motion = |row: &Widget| {
+                    row.observe_controllers()
+                        .into_iter()
+                        .find_map(|c| c.ok()?.downcast::<gtk::EventControllerMotion>().ok())
+                        .unwrap()
+                };
+                let first = motion(&rows[0].1);
+                let second = motion(&rows[1].1);
+                let enter = |m: &gtk::EventControllerMotion| {
+                    m.emit_by_name::<()>("enter", &[&10f64, &10f64])
+                };
+                enter(&first);
+                pump(100);
+                let root = view.widget().upcast_ref::<Widget>();
+                let button = find_descendant(root, &|w| {
+                    w.is::<gtk::MenuButton>() && w.parent().is_some_and(|p| p.has_css_class("card"))
+                })
+                .unwrap()
+                .downcast::<gtk::MenuButton>()
+                .unwrap();
+                let popup = button.popover().unwrap();
+                for (i, target) in rows.iter().enumerate() {
+                    if i == 1 {
+                        enter(&second);
+                        pump(80);
+                    }
+                    button.popup();
+                    pump_until(500, || popup.is_visible());
+                    let (from, to) = if i == 0 {
+                        (&first, &second)
+                    } else {
+                        (&second, &first)
+                    };
+                    from.emit_by_name::<()>("leave", &[]);
+                    enter(to);
+                    pump(250);
+                    assert!(popup.is_visible(), "crossing a row must not close the menu");
+                    let copy = find_descendant(popup.upcast_ref(), &|w| {
+                        w.downcast_ref::<Button>()
+                            .is_some_and(|b| b.label().as_deref() == Some("Copy link"))
+                    })
+                    .unwrap()
+                    .downcast::<Button>()
+                    .unwrap();
+                    copy.emit_clicked();
+                    pump_until(500, || !popup.is_visible());
+                    assert!(!popup.is_visible());
+                    assert_eq!(copied.borrow().last(), Some(&target.0));
+                }
+                window.close();
+            }
+        });
+    }
+
+    #[test]
     fn quick_bar_popover_lifecycle_bumps_generation_and_pops_down_on_rebuild() {
         run_gtk_test(|| {
             use crate::timeline::quick_actions::{

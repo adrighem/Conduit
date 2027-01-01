@@ -381,6 +381,7 @@ pub(super) fn popdown_current_popover(current_popover: &RefCell<Option<gtk::Popo
 
 fn schedule_quick_bar_hide(
     source: &'static str,
+    click_pending: bool,
     hover_generation: &Rc<Cell<u64>>,
     hovered: &Rc<RefCell<Option<HoveredMessage>>>,
     quick_bar_weak: &glib::WeakRef<Box>,
@@ -388,15 +389,25 @@ fn schedule_quick_bar_hide(
 ) {
     hover_generation.set(hover_generation.get().wrapping_add(1));
     let expected = hover_generation.get();
+    // A click waits for GTK's double-click interval. Keep the anchor mapped
+    // until the click resolves, then allow normal cleanup if it was cancelled.
+    let delay = 150
+        + if click_pending {
+            quick_bar_weak.upgrade().map_or(0, |bar| {
+                bar.settings().gtk_double_click_time().max(1) as u64
+            })
+        } else {
+            0
+        };
     crate::debug::log(
         "quickbar",
-        &format!("{source} generation={expected} scheduling hide check in 150ms"),
+        &format!("{source} generation={expected} scheduling hide check in {delay}ms"),
     );
     let hovered = hovered.clone();
     let quick_bar_weak = quick_bar_weak.clone();
     let hover_generation = hover_generation.clone();
     let current_popover = current_popover.clone();
-    glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+    glib::timeout_add_local_once(std::time::Duration::from_millis(delay), move || {
         let popover_open = current_popover
             .borrow()
             .as_ref()
@@ -556,6 +567,7 @@ impl NativeTimelineView {
         quick_bar.set_halign(gtk::Align::Start);
         quick_bar.set_valign(gtk::Align::Start);
 
+        let pending_click = Rc::new(RefCell::new(None));
         let bar_motion = gtk::EventControllerMotion::new();
         {
             let hover_generation = hover_generation.clone();
@@ -572,9 +584,11 @@ impl NativeTimelineView {
             let hovered = hovered.clone();
             let quick_bar_weak = quick_bar.downgrade();
             let current_popover = current_popover.clone();
+            let pending_click = pending_click.clone();
             bar_motion.connect_leave(move |_| {
                 schedule_quick_bar_hide(
                     "bar_motion leave",
+                    pending_click.borrow().is_some(),
                     &hover_generation,
                     &hovered,
                     &quick_bar_weak,
@@ -586,7 +600,13 @@ impl NativeTimelineView {
 
         let overlay = gtk::Overlay::new();
         overlay.add_overlay(&quick_bar);
-        attach_message_click(&overlay, &quick_bar, &hovered, &on_action);
+        attach_message_click(
+            &overlay,
+            &quick_bar,
+            &hovered,
+            &on_action,
+            pending_click.clone(),
+        );
 
         let row_pool: Rc<RefCell<TimelineRowPool>> = Rc::default();
         let highlight_ts: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
@@ -648,6 +668,17 @@ impl NativeTimelineView {
             let read_mark_target = read_mark_target.clone();
             Rc::new(move |event| match event {
                 HoverEvent::Enter { row, ts, own } => {
+                    // Hover must never dismiss or retarget a clicked menu.
+                    // GTK handles outside clicks and Escape. Row unbind still
+                    // dismisses the menu when the original message goes away.
+                    if pending_click.borrow().is_some()
+                        || current_popover
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|p| p.is_visible())
+                    {
+                        return;
+                    }
                     hover_generation.set(hover_generation.get().wrapping_add(1));
                     // Overlay/hit-test boundary jitter right at the bar's own
                     // edge (e.g. over the overflow button) can fire a spurious
@@ -671,10 +702,7 @@ impl NativeTimelineView {
                         *hovered.borrow_mut() = Some(HoveredMessage { row, ts });
                         return;
                     }
-                    // Pop down any popover open for a previous row before
-                    // recording the new hover, since `popdown` emits `closed`
-                    // synchronously and may clear `hovered`.
-                    popdown_current_popover(&current_popover);
+
                     *hovered.borrow_mut() = Some(HoveredMessage {
                         row,
                         ts: ts.clone(),
@@ -710,6 +738,7 @@ impl NativeTimelineView {
                 HoverEvent::Leave => {
                     schedule_quick_bar_hide(
                         "row HoverLeave",
+                        pending_click.borrow().is_some(),
                         &hover_generation,
                         &hovered,
                         &quick_bar.downgrade(),
