@@ -306,6 +306,15 @@ pub(crate) fn message_author(message: &SlackMessage, context: &MessageRenderCont
     context
         .display_user_id(message)
         .and_then(|user_id| context.user_names.get(user_id).cloned())
+        .or_else(|| context.fallback_app_name(message))
+        .or_else(|| {
+            message.author.bot_id().and_then(|_| {
+                message
+                    .missing_bot_name_id()
+                    .is_none()
+                    .then(|| message.author_label())
+            })
+        })
         .or_else(|| message.username.clone())
         .or_else(|| {
             message

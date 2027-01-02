@@ -817,6 +817,16 @@ pub struct SlackBotProfile {
     pub icons: Option<SlackIcons>,
 }
 
+/// Slackbot's user id, the same in every workspace. Its picture stands in
+/// for an app message that has none of its own.
+pub(crate) const SLACKBOT_USER_ID: &str = "USLACKBOT";
+
+pub(crate) fn valid_bot_id(id: &str) -> bool {
+    id.starts_with('B')
+        && (2..=64).contains(&id.len())
+        && id.bytes().all(|c| c.is_ascii_alphanumeric())
+}
+
 impl SlackBotProfile {
     pub fn display_name(&self) -> Option<&str> {
         non_empty(self.name.as_deref())
@@ -1393,6 +1403,22 @@ impl SlackMessage {
         self.ts == thread_ts || self.thread_root_ts() == Some(thread_ts)
     }
 
+    /// Older cached messages retain the canonical bot ID but no wire profile.
+    pub(crate) fn missing_bot_name_id(&self) -> Option<&str> {
+        match &self.author {
+            MessageAuthor::App {
+                bot_id: Some(id),
+                display_name,
+                ..
+            } if (display_name.trim().is_empty() || display_name == "Slack app")
+                && valid_bot_id(id) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
     pub fn author_label(&self) -> String {
         if self.content_version == MESSAGE_CONTENT_VERSION {
             return self.author.display_name().to_string();
@@ -1448,7 +1474,7 @@ impl SlackMessage {
         let mut placeholder = Self {
             kind: self.kind.clone(),
             subtype: Some("tombstone".to_string()),
-            user: Some("USLACKBOT".to_string()),
+            user: Some(SLACKBOT_USER_ID.to_string()),
             text: Some("This message was deleted.".to_string()),
             ts: self.ts.clone(),
             thread_ts: self.thread_ts.clone(),
@@ -1591,6 +1617,23 @@ impl SlackMessage {
                     .as_ref()
                     .and_then(SlackBotProfile::avatar_url)
             })
+    }
+
+    /// Slack sometimes sends only a bot ID, especially for app replies.
+    /// Keep a stable cache key even when no profile was embedded.
+    pub(crate) fn bot_avatar_key(&self) -> Option<String> {
+        if self.avatar_url().is_some() || self.icon_emoji().is_some() {
+            return None;
+        }
+        let id = self.author.bot_id().or(self.bot_id.as_deref())?;
+        valid_bot_id(id).then(|| format!("bot-avatar:{id}"))
+    }
+
+    /// An app or bot message without a picture of its own. Its row shows
+    /// the looked-up bot icon when there is one, else Slackbot's picture.
+    pub(crate) fn lacks_app_avatar(&self) -> bool {
+        self.avatar_url().is_none()
+            && (matches!(self.author, MessageAuthor::App { .. }) || self.bot_id.is_some())
     }
 
     pub fn icon_emoji(&self) -> Option<&str> {

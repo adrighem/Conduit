@@ -230,6 +230,24 @@ impl MessageRenderContext {
         delta
     }
 
+    /// Resolve a missing label without treating a bot ID as a clickable person.
+    pub(crate) fn fallback_app_name(&self, message: &SlackMessage) -> Option<String> {
+        let id = message.missing_bot_name_id()?;
+        self.user_names
+            .get(id)
+            .or_else(|| {
+                let uid = message.app_invoking_user_id()?;
+                if !self.bot_user_ids.contains(uid) {
+                    return None;
+                }
+                self.user_full_names
+                    .get(uid)
+                    .or_else(|| self.user_names.get(uid))
+            })
+            .filter(|name| !name.trim().is_empty())
+            .cloned()
+    }
+
     /// The user whose name and avatar head `message`: its author, or for an
     /// app-posted message the invoking person (e.g. `/giphy`), provided the
     /// directory knows that user and does not flag them as a bot. Anything

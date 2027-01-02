@@ -375,8 +375,13 @@ fn rank_workspace_search_matches(query: &str, matches: Vec<SearchMatch>) -> Vec<
     ranked.into_iter().map(|(_, _, item)| item).collect()
 }
 
+type BotProfiles = Arc<
+    std::sync::Mutex<HashMap<String, Arc<tokio::sync::OnceCell<crate::models::SlackBotProfile>>>>,
+>;
+
 #[derive(Clone)]
 pub struct SlackApi {
+    bot_profiles: BotProfiles,
     /// General client for unauthenticated or header-only GETs (asset
     /// downloads, upload URLs); follows redirects to public HTTPS hosts.
     http: Client,
@@ -828,6 +833,7 @@ impl SlackApi {
                 .build()
                 .expect("valid Slack API HTTP client configuration"),
             api_base_url: SLACK_API_BASE_URL.to_string(),
+            bot_profiles: Default::default(),
             access_token: token.access_token,
             browser_cookie_d: token.browser_cookie_d,
             user_agent: token.user_agent,
@@ -1498,6 +1504,53 @@ impl SlackApi {
             .post_form("usergroups.list", &[("include_users", "true".to_string())])
             .await?;
         Ok(response.usergroups)
+    }
+
+    pub(crate) async fn download_timeline_asset(
+        &self,
+        source: &str,
+    ) -> Result<DownloadedPreviewAsset> {
+        let Some(id) = source.strip_prefix("bot-avatar:") else {
+            return self.download_preview_asset(source).await;
+        };
+        let url = self.bot_avatar_url(id).await?;
+        self.download_preview_asset(&url).await
+    }
+
+    /// Share a successful bots.info lookup between name and icon requests.
+    /// The cache belongs to one Slack connection, and failed requests can retry.
+    pub(crate) async fn bot_profile(&self, id: &str) -> Result<crate::models::SlackBotProfile> {
+        if !crate::models::valid_bot_id(id) {
+            return Err(SlackError::validation("Invalid bot ID"));
+        }
+        let entry = self
+            .bot_profiles
+            .lock()
+            .expect("bot cache lock")
+            .entry(id.to_owned())
+            .or_default()
+            .clone();
+        entry
+            .get_or_try_init(|| async {
+                let response: BotInfoResponse = self
+                    .post_form("bots.info", &[("bot", id.to_owned())])
+                    .await?;
+                response
+                    .bot
+                    .filter(|bot| bot.id.as_deref() == Some(id))
+                    .ok_or_else(|| SlackError::validation("Missing Slack bot profile"))
+            })
+            .await
+            .cloned()
+    }
+
+    async fn bot_avatar_url(&self, id: &str) -> Result<String> {
+        self.bot_profile(id)
+            .await?
+            .avatar_url()
+            .filter(|url| is_trusted_avatar_url(url))
+            .map(str::to_owned)
+            .ok_or_else(|| SlackError::validation("No Slack bot avatar available"))
     }
 
     pub async fn download_preview_asset(&self, url: &str) -> Result<DownloadedPreviewAsset> {
@@ -3456,6 +3509,14 @@ struct EmojiListResponse {
     emoji: HashMap<String, String>,
 }
 impl_slack_response!(EmojiListResponse);
+
+#[derive(Debug, Deserialize)]
+struct BotInfoResponse {
+    ok: bool,
+    error: Option<String>,
+    bot: Option<crate::models::SlackBotProfile>,
+}
+impl_slack_response!(BotInfoResponse);
 
 #[derive(Debug, Deserialize)]
 struct PostMessageResponse {

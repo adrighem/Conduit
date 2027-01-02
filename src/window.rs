@@ -3522,6 +3522,14 @@ fn message_image_asset_requests<'a, T: std::borrow::Borrow<SlackMessage> + 'a>(
             .or_else(|| msg.avatar_url())
         {
             retain_image_asset_request(&mut requests, bounded_image_asset_request(url));
+        } else if msg.lacks_app_avatar() {
+            if let Some(key) = msg.bot_avatar_key() {
+                retain_image_asset_request(&mut requests, Some((key.clone(), key)));
+            }
+            // Slackbot's picture stands in while the bot has no icon.
+            if let Some(url) = avatar_urls.get(crate::models::SLACKBOT_USER_ID) {
+                retain_image_asset_request(&mut requests, bounded_image_asset_request(url));
+            }
         }
     }
     let mut requests = requests.into_iter().collect::<Vec<_>>();
@@ -8720,6 +8728,9 @@ impl ConduitWindow {
             RuntimeEventKind::RealtimeStatusChanged(status) => self.set_realtime_status(status),
             RuntimeEventKind::WorkspaceRefreshRequested => self.refresh_conversations(),
             RuntimeEventKind::Huddle(event) => self.handle_huddle_event(event),
+            RuntimeEventKind::BotNameLoaded { user_id, name } => {
+                self.populate_user_names(HashMap::from([(user_id, name)]));
+            }
             RuntimeEventKind::UserProfileLoadCompleted { user_id } => {
                 self.refresh_profile_dialog(&user_id);
                 let imp = self.imp();
@@ -11533,12 +11544,17 @@ impl ConduitWindow {
             }
             RuntimeFailureRecovery::User(user_id) => {
                 crate::profile_dialog::show_error(&user_id, error);
-                self.imp()
-                    .workspace
-                    .user_directory
-                    .pending_user_ids
-                    .borrow_mut()
-                    .remove(&user_id);
+                // A bot Slack cannot name keeps its id pending, so it is
+                // asked once per session: a re-render must not repeat the
+                // `bots.info` call for every message of that bot.
+                if !crate::models::valid_bot_id(&user_id) {
+                    self.imp()
+                        .workspace
+                        .user_directory
+                        .pending_user_ids
+                        .borrow_mut()
+                        .remove(&user_id);
+                }
                 crate::debug::log(
                     "ui",
                     &format!("UserLoadFailed user_id={user_id} error={error}"),
