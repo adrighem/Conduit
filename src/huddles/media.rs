@@ -1017,12 +1017,14 @@ mod native {
             audio_elements.push(audio_sink.clone());
             add_and_link(pipeline, &audio_elements)?;
 
-            let video_queue = make("queue", "huddle-video-receive-queue")?;
-            let video_convert = make("videoconvert", "huddle-video-playback-convert")?;
-            let video_sink = make("fakesink", "huddle-video-fake-sink")?;
-            video_sink.set_property("sync", false);
-            add_and_link(pipeline, &[video_queue.clone(), video_convert, video_sink])?;
+            let video_queue = add_video_receiver(pipeline, config.sink_mode)?;
             Ok((audio_queue, video_queue, audio_sink))
+        }
+
+        /// Bind the current session's remote track from the GTK thread.
+        /// The engine itself stays free of thread-affine GTK objects.
+        pub fn remote_video_picture(&self) -> Result<gtk::Picture, MediaError> {
+            remote_video_picture(&self.session()?.pipeline)
         }
 
         fn system_element(
@@ -1221,35 +1223,7 @@ mod native {
                 let pipewire_fd = super::prepare_pipewire_source_fd(&remote_fd)?;
                 source.set_property("fd", pipewire_fd);
                 source.set_property("target-object", node_id.to_string());
-                let queue = make("queue", "huddle-screen-source-queue")?;
-                let convert = make("videoconvert", "huddle-screen-convert")?;
-                let scale = make("videoscale", "huddle-screen-scale")?;
-                let raw_caps = make("capsfilter", "huddle-screen-raw-caps")?;
-                raw_caps.set_property(
-                    "caps",
-                    gst::Caps::builder("video/x-raw")
-                        .field("width", 1920i32)
-                        .field("height", 1080i32)
-                        .field("framerate", gst::Fraction::new(30, 1))
-                        .build(),
-                );
-                let encoder = make("vp8enc", "huddle-screen-vp8-encoder")?;
-                encoder.set_property("deadline", 1i64);
-                let payloader = make("rtpvp8pay", "huddle-screen-vp8-payloader")?;
-                let rtp_caps = make("capsfilter", "huddle-screen-rtp-caps")?;
-                rtp_caps.set_property(
-                    "caps",
-                    gst::Caps::builder("application/x-rtp")
-                        .field("media", "video")
-                        .field("encoding-name", "VP8")
-                        .field("payload", 98i32)
-                        .build(),
-                );
-                let send_queue = make("queue", "huddle-screen-send-queue")?;
-                let elements = vec![
-                    source, queue, convert, scale, raw_caps, encoder, payloader, rtp_caps,
-                    send_queue,
-                ];
+                let elements = screen_sender(source)?;
                 add_and_link(&session.pipeline, &elements)?;
                 let peer_pad =
                     match link_to_peer(&session.peer, elements.last().expect("screen queue")) {
@@ -1391,6 +1365,78 @@ mod native {
                 let _ = session.pipeline.set_state(gst::State::Null);
             }
         }
+    }
+
+    #[cfg(feature = "screen-share")]
+    fn screen_sender(source: gst::Element) -> Result<Vec<gst::Element>, MediaError> {
+        let queue = make("queue", "huddle-screen-source-queue")?;
+        // PipeWire may supply a variable or low frame rate. Drop excess frames
+        // before conversion without duplicating frames or upscaling small windows.
+        let rate = make("videorate", "huddle-screen-rate")?;
+        rate.set_property("drop-only", true);
+        rate.set_property("max-rate", 30i32);
+        let convert = make("videoconvert", "huddle-screen-convert")?;
+        let scale = make("videoscale", "huddle-screen-scale")?;
+        let raw_caps = make("capsfilter", "huddle-screen-raw-caps")?;
+        raw_caps.set_property(
+            "caps",
+            gst::Caps::builder("video/x-raw")
+                .field("width", gst::IntRange::<i32>::new(1, 1920))
+                .field("height", gst::IntRange::<i32>::new(1, 1080))
+                .build(),
+        );
+        let encoder = make("vp8enc", "huddle-screen-vp8-encoder")?;
+        encoder.set_property("deadline", 1i64);
+        let payloader = make("rtpvp8pay", "huddle-screen-vp8-payloader")?;
+        let rtp_caps = make("capsfilter", "huddle-screen-rtp-caps")?;
+        rtp_caps.set_property(
+            "caps",
+            gst::Caps::builder("application/x-rtp")
+                .field("media", "video")
+                .field("encoding-name", "VP8")
+                .field("payload", 98i32)
+                .build(),
+        );
+        let send_queue = make("queue", "huddle-screen-send-queue")?;
+        Ok(vec![
+            source, queue, rate, convert, scale, raw_caps, encoder, payloader, rtp_caps, send_queue,
+        ])
+    }
+
+    const VIDEO_SINK: &str = "huddle-video-sink";
+
+    fn add_video_receiver(
+        pipeline: &gst::Pipeline,
+        mode: MediaSinkMode,
+    ) -> Result<gst::Element, MediaError> {
+        let queue = make("queue", "huddle-video-receive-queue")?;
+        let convert = make("videoconvert", "huddle-video-playback-convert")?;
+        let sink = match mode {
+            MediaSinkMode::Fake => {
+                let sink = make("fakesink", "huddle-video-fake-sink")?;
+                sink.set_property("sync", false);
+                sink
+            }
+            MediaSinkMode::System => make("gtk4paintablesink", VIDEO_SINK)?,
+        };
+        // A voice-only call may never deliver a first video frame.
+        sink.set_property("async", false);
+        sink.set_property("enable-last-sample", false);
+        add_and_link(pipeline, &[queue.clone(), convert, sink])?;
+        Ok(queue)
+    }
+
+    fn remote_video_picture(pipeline: &gst::Pipeline) -> Result<gtk::Picture, MediaError> {
+        if !gtk::is_initialized_main_thread() {
+            return Err(MediaError::OperationFailed);
+        }
+        let sink = pipeline
+            .by_name(VIDEO_SINK)
+            .ok_or(MediaError::ComponentsUnavailable)?;
+        let paintable = sink
+            .property::<Option<gtk::gdk::Paintable>>("paintable")
+            .ok_or(MediaError::ComponentsUnavailable)?;
+        Ok(gtk::Picture::for_paintable(&paintable))
     }
 
     fn ensure_factories() -> Result<(), MediaError> {
@@ -1688,6 +1734,97 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[cfg(feature = "screen-share")]
+        mod graphical {
+            use super::*;
+            use crate::timeline::tests::{pump_until, run_gtk_test};
+            use gtk::prelude::{GtkWindowExt, PaintableExt, WidgetExt};
+            use std::{cell::Cell, rc::Rc};
+
+            #[test]
+            fn native_remote_video_renders_low_rate_screen_share() {
+                run_gtk_test(|| {
+                    gst::init().unwrap();
+                    let pipeline = gst::Pipeline::new();
+                    let target = add_video_receiver(&pipeline, MediaSinkMode::System).unwrap();
+                    let picture = remote_video_picture(&pipeline).unwrap();
+                    let paintable = picture.paintable().unwrap();
+                    let frames = Rc::new(Cell::new(0));
+                    let count = frames.clone();
+                    paintable.connect_invalidate_contents(move |_| count.set(count.get() + 1));
+                    let window = gtk::Window::builder().child(&picture).build();
+                    let source = make("videotestsrc", "test-camera").unwrap();
+                    source.set_property("is-live", true);
+                    let caps = make("capsfilter", "test-caps").unwrap();
+                    caps.set_property(
+                        "caps",
+                        gst::Caps::builder("video/x-raw")
+                            .field("width", 320i32)
+                            .field("height", 180i32)
+                            .field("framerate", gst::Fraction::new(15, 1))
+                            .build(),
+                    );
+                    let mut elements = screen_sender(caps).unwrap();
+                    elements.insert(0, source);
+                    let decoder = make("vp8dec", "test-decoder").unwrap();
+                    elements.extend([make("rtpvp8depay", "depay").unwrap(), decoder.clone()]);
+                    add_and_link(&pipeline, &elements).unwrap();
+                    decoder.link(&target).unwrap();
+                    window.present();
+                    pipeline.set_state(gst::State::Playing).unwrap();
+                    pump_until(5000, || frames.get() >= 5 && picture.is_mapped());
+                    let rendered = picture.is_mapped()
+                        && paintable.intrinsic_width() == 320
+                        && paintable.intrinsic_height() == 180;
+                    pipeline.set_state(gst::State::Null).unwrap();
+                    window.close();
+                    assert!(rendered && frames.get() >= 5, "no moving picture in GTK");
+                });
+            }
+        }
+
+        #[test]
+        fn voice_only_opus_reaches_playback_without_video() {
+            let engine = GStreamerMediaEngine::new().unwrap();
+            let config = MediaSessionConfig {
+                source_mode: MediaSourceMode::Synthetic,
+                sink_mode: MediaSinkMode::Fake,
+                ..Default::default()
+            };
+            let pipeline = gst::Pipeline::new();
+            // The funnel accepts the same request pads as the WebRTC peer, but
+            // loops RTP straight back to the decoder without opening sockets.
+            let peer = make("funnel", "loopback").unwrap();
+            let decoder = make("opusdec", "test-decoder").unwrap();
+            add_and_link(
+                &pipeline,
+                &[
+                    peer.clone(),
+                    make("rtpopusdepay", "depay").unwrap(),
+                    decoder.clone(),
+                ],
+            )
+            .unwrap();
+            engine.add_audio_sender(&pipeline, &peer, &config).unwrap();
+            let (audio, _, sink) = engine.add_receivers(&pipeline, &config).unwrap();
+            decoder.link(&audio).unwrap();
+            let (send, receive) = std::sync::mpsc::sync_channel(1);
+            sink.set_property("signal-handoffs", true);
+            sink.connect("handoff", false, move |values| {
+                if let Ok(buffer) = values[1].get::<gst::Buffer>() {
+                    let _ = send.try_send(buffer.size());
+                }
+                None
+            });
+            pipeline.set_state(gst::State::Playing).unwrap();
+            let bytes = receive.recv_timeout(std::time::Duration::from_secs(5));
+            pipeline.set_state(gst::State::Null).unwrap();
+            assert!(
+                bytes.is_ok_and(|size| size > 0),
+                "no decoded audio reached playback"
+            );
+        }
 
         #[test]
         fn every_native_queue_uses_bounded_downstream_leaky_limits() {
