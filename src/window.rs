@@ -9814,10 +9814,6 @@ impl ConduitWindow {
         };
         let draft = self.composer_rich_draft(target);
         let slash_command = match validate_slash_command(&draft.text) {
-            SlashCommandValidation::Unsupported { name, .. } => {
-                self.set_status(&format!("Unsupported slash command: /{}", name));
-                return;
-            }
             SlashCommandValidation::MissingArguments { usage } => {
                 self.set_status(&format!("Usage: {usage}"));
                 return;

@@ -3446,7 +3446,7 @@ fn composer_is_a_card_with_auto_height_and_no_resize_handle() {
 }
 
 #[test]
-fn submit_composer_guards_against_unsupported_slash_commands() {
+fn submit_composer_validates_slash_commands_before_posting() {
     let source = include_str!("../window.rs");
     let submit = source
         .split_once("fn submit_composer")
@@ -3462,7 +3462,6 @@ fn submit_composer_guards_against_unsupported_slash_commands() {
         .expect("message posting should check runtime admission");
 
     assert!(slash_check < post_admission);
-    assert!(submit.contains("Unsupported slash command: /"));
 }
 
 #[test]
@@ -6098,6 +6097,65 @@ pub(super) mod graphical {
                 keys.emit_by_name::<bool>("key-pressed", &[&key, &0_u32, &state]);
             }
         }
+    }
+
+    #[test]
+    fn any_slash_command_goes_to_slack_and_a_leading_space_posts_it_as_text() {
+        run_gtk_test(|| {
+            let window = reply_test_window();
+            window.select_conversation("C1", "#planning");
+            let imp = window.imp();
+            let take = || {
+                imp.test_runtime
+                    .borrow()
+                    .as_ref()
+                    .expect("inert test runtime")
+                    .take_interactive_commands()
+            };
+            take();
+
+            // A command Conduit has never heard of runs as typed.
+            imp.message_entry.buffer().set_text("/standup now");
+            window.post_current_message();
+            let commands = take();
+            assert!(
+                matches!(
+                    commands.as_slice(),
+                    [RuntimeCommand::ExecuteSlashCommand { channel_id, command, text, thread_ts: None }]
+                        if channel_id == "C1" && command == "/standup" && text == "now"
+                ),
+                "{commands:?}"
+            );
+
+            // Slack refuses it: nothing is posted, the draft stays, and the
+            // status line says how to send the line as text.
+            let refusal =
+                RuntimeFailure::from_error(&anyhow::Error::new(crate::slack::SlackError::Api {
+                    method: "chat.command".to_string(),
+                    code: "missing_scope".to_string(),
+                }));
+            window.handle_runtime_error(&commands[0].operation_context(), &refusal);
+            assert!(take().is_empty());
+            assert_eq!(text_view_text(&imp.message_entry), "/standup now");
+            assert!(imp.send_button.is_sensitive());
+            let status = imp.message_status_label.label();
+            assert!(status.contains("missing_scope"), "{status}");
+            assert!(status.contains("Start with a space"), "{status}");
+
+            // Following the hint posts the words and runs nothing.
+            imp.message_entry.buffer().set_text(" /standup now");
+            window.post_current_message();
+            let commands = take();
+            assert!(
+                matches!(
+                    commands.as_slice(),
+                    [RuntimeCommand::PostMessage { channel_id, text, thread_ts: None, .. }]
+                        if channel_id == "C1" && text.trim() == "/standup now"
+                ),
+                "{commands:?}"
+            );
+            window.destroy();
+        });
     }
 
     #[test]

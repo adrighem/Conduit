@@ -12607,3 +12607,41 @@ fn deleting_a_message_removes_it_but_keeps_a_thread_with_replies() {
                 && message.body_text() == "This message was deleted."
     ));
 }
+
+#[test]
+fn refused_slash_command_names_slacks_code_and_the_way_to_post_text() {
+    let failure = |method: &str, code: &str| {
+        RuntimeFailure::from_error(&anyhow::Error::new(SlackError::Api {
+            method: method.to_string(),
+            code: code.to_string(),
+        }))
+    };
+    for code in [
+        "missing_scope",
+        "not_allowed_token_type",
+        "command_not_found",
+    ] {
+        let refused = failure("chat.command", code);
+        assert_eq!(refused.category, RuntimeFailureCategory::Validation);
+        assert!(refused.message.contains(code), "{}", refused.message);
+        assert!(refused.message.contains("Nothing was posted"));
+        assert!(refused.message.contains("Start with a space"));
+    }
+    // Anything that is not a plain error code stays out of the status line.
+    let odd = failure("chat.command", "Secret Report: 42h");
+    assert!(!odd.message.contains("Secret"), "{}", odd.message);
+    assert!(odd.message.contains("Start with a space"));
+    // Sign-in and rate limit failures keep their own messages, and other
+    // methods are untouched.
+    assert_eq!(
+        failure("chat.command", "invalid_auth").category,
+        RuntimeFailureCategory::Authentication
+    );
+    assert_eq!(
+        failure("chat.command", "ratelimited").category,
+        RuntimeFailureCategory::RateLimited
+    );
+    assert!(!failure("chat.postMessage", "missing_scope")
+        .message
+        .contains("Start with a space"));
+}

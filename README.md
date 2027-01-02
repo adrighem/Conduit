@@ -383,6 +383,17 @@ navigation.
 Workspace-scoped links must match the connected workspace. Ordinary Slack HTTPS
 links remain in the browser unless Slack or the browser hands off a `slack://` URI.
 
+### Slash commands
+
+Start a message with `/name` to run a Slack command, with its arguments after a
+space. Conduit hands the command to Slack as typed; Slack decides whether it exists
+and whether your sign-in may run it. `/giphy` and `/teams-calls` also run from a
+unique prefix (`/teams`).
+
+If Slack refuses, nothing is posted, your text stays in the composer and the status
+line shows Slack's reason. To post a line that starts with a slash as ordinary text,
+start it with a space. Conduit never posts a refused command as a message by itself.
+
 ### Keyboard shortcuts
 
 | Action | Shortcut |
