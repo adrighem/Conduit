@@ -3635,6 +3635,51 @@ mod graphical {
     }
 
     #[test]
+    fn bot_message_without_an_icon_shows_the_looked_up_bot_avatar() {
+        run_gtk_test(|| {
+            let decodes = ManualDecodes::install();
+            let assets = AssetCacheTestDir::new("bot-avatar");
+            let path = assets.0.join("bot.png");
+            save_test_image(&path, "png", 72, 72);
+            let mut ctx = test_context();
+            // The looked-up icon is cached under the bot's key, not a URL.
+            ctx.image_assets.insert("bot-avatar:B123".to_string(), path);
+            let bot = |ts: &str, bot_id: &str| {
+                let mut message = SlackMessage {
+                    ts: ts.to_string(),
+                    bot_id: Some(bot_id.to_string()),
+                    ..Default::default()
+                };
+                message.refresh_canonical_content();
+                message
+            };
+            let messages = [bot("1.0", "B123"), bot("2.0", "B999")];
+
+            let column = Box::new(Orientation::Vertical, 0);
+            let window = gtk::Window::new();
+            window.set_child(Some(&column));
+            window.present();
+            for message in &messages {
+                column.append(&build_avatar_widget(message, &ctx));
+            }
+            pump_until(500, || !decodes.0.running().is_empty());
+            decodes.finish_all();
+            pump(20);
+            let avatars: Vec<adw::Avatar> = descendants(column.upcast_ref())
+                .into_iter()
+                .filter_map(|widget| widget.downcast::<adw::Avatar>().ok())
+                .collect();
+            assert_eq!(avatars.len(), 2);
+            assert!(avatars[0].custom_image().is_some(), "the bot icon shows");
+            assert!(
+                avatars[1].custom_image().is_none(),
+                "a bot without a cached icon keeps the fallback"
+            );
+            window.destroy();
+        });
+    }
+
+    #[test]
     fn perf_guard_reactions_and_avatars_decode_off_the_gtk_thread() {
         run_gtk_test(|| {
             let decodes = ManualDecodes::install();

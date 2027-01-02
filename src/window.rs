@@ -11471,12 +11471,17 @@ impl ConduitWindow {
             }
             RuntimeFailureRecovery::User(user_id) => {
                 crate::profile_dialog::show_error(&user_id, error);
-                self.imp()
-                    .workspace
-                    .user_directory
-                    .pending_user_ids
-                    .borrow_mut()
-                    .remove(&user_id);
+                // A bot Slack cannot name keeps its id pending, so it is
+                // asked once per session: a re-render must not repeat the
+                // `bots.info` call for every message of that bot.
+                if !crate::models::valid_bot_id(&user_id) {
+                    self.imp()
+                        .workspace
+                        .user_directory
+                        .pending_user_ids
+                        .borrow_mut()
+                        .remove(&user_id);
+                }
                 crate::debug::log(
                     "ui",
                     &format!("UserLoadFailed user_id={user_id} error={error}"),

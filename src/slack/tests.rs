@@ -1325,6 +1325,67 @@ fn execute_slash_command_params_formats_command_and_options() {
 }
 
 #[test]
+fn bot_profile_is_fetched_once_and_only_trusted_icons_are_downloaded() {
+    let server = Server::http("127.0.0.1:0").expect("mock Slack server should start");
+    let address = server.server_addr();
+    let served =
+        thread::spawn(move || {
+            let mut calls = Vec::new();
+            // One `bots.info` per bot, however often it is asked for.
+            for _ in 0..2 {
+                let mut request = server.recv().expect("mock Slack request should arrive");
+                let mut body = String::new();
+                request
+                    .as_reader()
+                    .read_to_string(&mut body)
+                    .expect("mock Slack request body should be readable");
+                assert_eq!(request.url(), "/api/bots.info");
+                let bot = url::form_urlencoded::parse(body.as_bytes())
+                    .find(|(key, _)| key == "bot")
+                    .map(|(_, value)| value.into_owned())
+                    .expect("bot parameter");
+                let icon = if bot == "B1" {
+                    "https://avatars.slack-edge.com/bot.png"
+                } else {
+                    "https://evil.example/bot.png"
+                };
+                let response = serde_json::json!({
+                    "ok": true,
+                    "bot": {"id": bot, "name": "Deploy Bot", "icons": {"image_72": icon}},
+                });
+                request
+                    .respond(Response::from_string(response.to_string()).with_header(
+                        Header::from_bytes("Content-Type", "application/json").unwrap(),
+                    ))
+                    .expect("mock Slack response should be sent");
+                calls.push(bot);
+            }
+            calls
+        });
+    let mut api = SlackApi::new(user_test_token());
+    api.api_base_url = format!("http://{address}/api");
+
+    tokio::runtime::Runtime::new()
+        .expect("test runtime should start")
+        .block_on(async {
+            for _ in 0..3 {
+                let profile = api.bot_profile("B1").await.expect("bot profile");
+                assert_eq!(profile.display_name(), Some("Deploy Bot"));
+            }
+            assert_eq!(
+                api.bot_avatar_url("B1").await.expect("trusted icon"),
+                "https://avatars.slack-edge.com/bot.png"
+            );
+            // An icon outside Slack's avatar hosts is never fetched.
+            assert!(api.bot_avatar_url("B2").await.is_err());
+            // Nothing that is not a bot id reaches Slack.
+            assert!(api.bot_profile("U1").await.is_err());
+            assert!(api.bot_profile("B1/../x").await.is_err());
+        });
+    assert_eq!(served.join().expect("mock server"), ["B1", "B2"]);
+}
+
+#[test]
 fn execute_slash_command_posts_to_chat_command_endpoint() {
     let server = Server::http("127.0.0.1:0").expect("mock Slack server should start");
     let address = server.server_addr();

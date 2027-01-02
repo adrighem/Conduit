@@ -4505,6 +4505,47 @@ pub(super) mod graphical {
     }
 
     #[test]
+    fn unnamed_bot_is_looked_up_once_and_a_failed_person_lookup_retries() {
+        run_gtk_test(|| {
+            let window = crate::window::media_popout::tests::graphical::test_window();
+            let lookups = || {
+                window
+                    .imp()
+                    .test_runtime
+                    .borrow()
+                    .as_ref()
+                    .expect("inert test runtime")
+                    .take_background_commands()
+                    .into_iter()
+                    .filter_map(|command| match command {
+                        RuntimeCommand::LoadUser { user_id } => Some(user_id),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let ids = || vec!["B123".to_string(), "U9".to_string()];
+            lookups();
+            window.request_user_ids(ids());
+            let mut first = lookups();
+            first.sort();
+            assert_eq!(first, ids());
+
+            // Slack cannot name either of them.
+            let failure = RuntimeFailure::from_error(&anyhow::anyhow!("lookup failed"));
+            for id in ids() {
+                let context =
+                    OperationContext::new(RuntimeOperation::User, RuntimeTarget::User(id));
+                window.handle_runtime_error(&context, &failure);
+            }
+
+            // The next render asks again for the person, not for the bot.
+            window.request_user_ids(ids());
+            assert_eq!(lookups(), ["U9"]);
+            window.destroy();
+        });
+    }
+
+    #[test]
     fn reconnect_reloads_the_visible_conversation_once() {
         run_gtk_test(|| {
             let window = crate::window::media_popout::tests::graphical::test_window();
