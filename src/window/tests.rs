@@ -3534,6 +3534,67 @@ fn recent_reaction_history_keeps_duplicates_and_latest_uses_up_to_limit() {
 }
 
 #[test]
+fn bot_avatar_requests_deduplicate_and_refresh_only_matching_messages() {
+    let mut bot = SlackMessage {
+        ts: "1".into(),
+        bot_id: Some("B123".into()),
+        ..Default::default()
+    };
+    bot.refresh_canonical_content();
+    let mut other = bot.clone();
+    other.ts = "2".into();
+    let messages = [bot, other, SlackMessage::default()];
+    let requests = message_image_asset_requests(&messages, &HashMap::new(), &HashMap::new());
+    assert_eq!(
+        requests,
+        vec![("bot-avatar:B123".into(), "bot-avatar:B123".into())]
+    );
+    assert_eq!(
+        messages_showing_image_asset(
+            &messages,
+            &HashMap::new(),
+            |k| k == "bot-avatar:B123",
+            &HashSet::new()
+        ),
+        HashSet::from(["1".into(), "2".into()])
+    );
+}
+
+#[test]
+fn bot_without_an_icon_requests_and_follows_the_slackbot_picture() {
+    let mut bot = SlackMessage {
+        ts: "1".into(),
+        bot_id: Some("B123".into()),
+        ..Default::default()
+    };
+    bot.refresh_canonical_content();
+    let person = SlackMessage {
+        ts: "2".into(),
+        user: Some("U404".into()),
+        ..Default::default()
+    };
+    let slackbot_url = "https://avatars.slack-edge.com/slackbot.png";
+    let avatars = HashMap::from([("USLACKBOT".to_string(), slackbot_url.to_string())]);
+    let messages = [bot, person];
+    let keys = message_image_asset_requests(&messages, &avatars, &HashMap::new())
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect::<Vec<_>>();
+    assert_eq!(keys, ["bot-avatar:B123", slackbot_url]);
+
+    // Slackbot's picture arriving redraws the bot's row, not the person's.
+    assert_eq!(
+        messages_showing_image_asset(
+            &messages,
+            &HashMap::new(),
+            |key| key == slackbot_url,
+            &HashSet::from(["USLACKBOT".to_string()]),
+        ),
+        HashSet::from(["1".to_string()])
+    );
+}
+
+#[test]
 fn message_image_requests_include_each_cached_avatar_once() {
     let messages = [
         SlackMessage {
@@ -4473,6 +4534,47 @@ pub(super) mod graphical {
             let again = load_viewer_image(&image, &path);
             assert_eq!(*again.borrow(), vec![Ok(())]);
             assert!(decodes.0.running().is_empty());
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn unnamed_bot_is_looked_up_once_and_a_failed_person_lookup_retries() {
+        run_gtk_test(|| {
+            let window = crate::window::media_popout::tests::graphical::test_window();
+            let lookups = || {
+                window
+                    .imp()
+                    .test_runtime
+                    .borrow()
+                    .as_ref()
+                    .expect("inert test runtime")
+                    .take_background_commands()
+                    .into_iter()
+                    .filter_map(|command| match command {
+                        RuntimeCommand::LoadUser { user_id } => Some(user_id),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let ids = || vec!["B123".to_string(), "U9".to_string()];
+            lookups();
+            window.request_user_ids(ids());
+            let mut first = lookups();
+            first.sort();
+            assert_eq!(first, ids());
+
+            // Slack cannot name either of them.
+            let failure = RuntimeFailure::from_error(&anyhow::anyhow!("lookup failed"));
+            for id in ids() {
+                let context =
+                    OperationContext::new(RuntimeOperation::User, RuntimeTarget::User(id));
+                window.handle_runtime_error(&context, &failure);
+            }
+
+            // The next render asks again for the person, not for the bot.
+            window.request_user_ids(ids());
+            assert_eq!(lookups(), ["U9"]);
             window.destroy();
         });
     }

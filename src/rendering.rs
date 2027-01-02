@@ -7,11 +7,19 @@ pub fn extract_user_ids(message: &SlackMessage) -> Vec<String> {
     let mut ids = Vec::new();
     // App messages also load their invoking user so the directory can tell
     // a slash-command person from a bot user (see `display_user_id`).
-    for user in [message.author_user_id(), message.app_invoking_user_id()]
-        .into_iter()
-        .flatten()
+    for user in [
+        message.author_user_id(),
+        message.app_invoking_user_id(),
+        message.missing_bot_name_id(),
+    ]
+    .into_iter()
+    .flatten()
     {
         ids.push(user.to_string());
+    }
+    // Its row may show Slackbot's picture, so a change to that reaches it.
+    if message.lacks_app_avatar() {
+        ids.push(crate::models::SLACKBOT_USER_ID.to_string());
     }
     if message.content_version == crate::rich_message::MESSAGE_CONTENT_VERSION {
         ids.extend(
@@ -95,6 +103,7 @@ pub(crate) fn message_uses_image_asset_matching(
     is_key: impl Fn(&str) -> bool,
 ) -> bool {
     message.avatar_url().is_some_and(&is_key)
+        || message.bot_avatar_key().as_deref().is_some_and(&is_key)
         || message
             .display_files()
             .flat_map(SlackFile::preview_candidates)

@@ -393,6 +393,13 @@ Conduit may offer the existing validated Slack app handoff.
 Remote avatars use the existing bounded image loader and MIME validation. They are not loaded
 directly with credentials from generated HTML.
 
+An app message that carries only a bot id gets its name and icon from one `bots.info` lookup per
+bot (`SlackApi::bot_profile`, shared between the name and the icon). The icon is cached under the
+key `bot-avatar:<bot id>` and fetched only from Slack's avatar hosts. A bot Slack cannot name is
+asked once per session. While an app message has no picture of its own, and when the lookup finds
+none, its row shows Slackbot's picture (the `USLACKBOT` entry of the user directory) instead of an
+empty avatar; a person without a picture never gets it.
+
 ## 8. Security and Privacy
 
 - Treat action values and option values as sensitive arbitrary data.

@@ -1046,6 +1046,10 @@ pub enum RuntimeEventKind {
         next_cursor: Option<String>,
         append: bool,
     },
+    BotNameLoaded {
+        user_id: String,
+        name: String,
+    },
     UserProfileLoadCompleted {
         user_id: String,
     },
@@ -1234,7 +1238,7 @@ impl RuntimeEventKind {
             Self::FollowedThreadsLoaded { .. } => {
                 OperationContext::new(RuntimeOperation::FollowedThreads, RuntimeTarget::Workspace)
             }
-            Self::UserProfileLoadCompleted { user_id } => {
+            Self::BotNameLoaded { user_id, .. } | Self::UserProfileLoadCompleted { user_id } => {
                 OperationContext::new(RuntimeOperation::User, RuntimeTarget::User(user_id.clone()))
             }
             Self::EmojiCatalogLoaded(_) => {
@@ -6141,6 +6145,16 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                 )
                 .await?;
         }
+        RuntimeCommand::LoadUser { user_id } if crate::models::valid_bot_id(&user_id) => {
+            let profile = require_slack(context.slack)?.bot_profile(&user_id).await?;
+            let name = profile
+                .display_name()
+                .ok_or_else(|| anyhow!("Slack bot profile has no display name"))?
+                .to_owned();
+            context
+                .events
+                .send_event(RuntimeEventKind::BotNameLoaded { user_id, name });
+        }
         RuntimeCommand::LoadUser { user_id } => {
             if !context.user_cache.contains_key(&user_id) {
                 let status_base_revision = context.user_status_sync.user_revision(&user_id);
@@ -6234,7 +6248,7 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
                 ),
             }
 
-            match api.download_preview_asset(&url).await {
+            match api.download_timeline_asset(&url).await {
                 Ok(downloaded) => {
                     crate::debug::log(
                         "runtime",
