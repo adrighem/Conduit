@@ -131,6 +131,22 @@ impl Drafts {
     }
 
     /// Channels in `workspace_id` with a channel or thread draft.
+    pub(crate) fn workspace_entries<'a>(
+        &'a self,
+        workspace: &'a str,
+    ) -> impl Iterator<Item = (&'a str, Option<&'a str>, &'a str)> {
+        self.entries
+            .iter()
+            .filter(move |(key, _)| key.workspace_id == workspace)
+            .map(|(key, value)| {
+                (
+                    key.channel_id.as_str(),
+                    key.thread_ts.as_deref(),
+                    value.as_str(),
+                )
+            })
+    }
+
     pub fn channel_ids(&self, workspace_id: &str) -> HashSet<String> {
         self.entries
             .keys()

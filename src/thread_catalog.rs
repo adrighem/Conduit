@@ -44,6 +44,8 @@ pub struct ThreadRecord {
     pub(crate) reply_count: u64,
     pub(crate) latest_reply: Option<String>,
     #[serde(default)]
+    latest_reply_author: Option<String>,
+    #[serde(default)]
     pub(crate) last_read: Option<String>,
     /// How many of `reply_count` replies have been marked read. Paired with
     /// `last_read`: always set together via `mark_read()`. Deliberately NOT
@@ -80,6 +82,7 @@ impl ThreadRecord {
             root: None,
             reply_count: 0,
             latest_reply: None,
+            latest_reply_author: None,
             last_read: None,
             read_reply_count: 0,
             subscribed: None,
@@ -318,6 +321,24 @@ impl ThreadCatalog {
         roots
     }
 
+    /// Include observed conversations even if the followed list is unavailable or paged.
+    pub(crate) fn inbox_unread<'a>(
+        &'a self,
+        user: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a ThreadRecord> {
+        self.records.values().filter(move |record| {
+            record.has_unread_replies()
+                && !user.is_some_and(|id| record.latest_reply_author.as_deref() == Some(id))
+                && record.subscribed.unwrap_or_else(|| {
+                    user.is_some_and(|id| {
+                        record.participant_user_ids.contains(id)
+                            || record.root.as_ref().and_then(|m| m.user.as_deref()) == Some(id)
+                    })
+                })
+        })
+    }
+
+    #[cfg(test)]
     /// Number of followed threads with unread replies, counting the same
     /// threads `followed_roots` lists.
     pub(crate) fn unread_followed_count(&self, order: Option<&[(String, String)]>) -> usize {
@@ -495,6 +516,7 @@ impl ThreadCatalog {
                 .is_none_or(|latest| slack_timestamp_is_after(&message.ts, latest))
             {
                 record.latest_reply = Some(message.ts.clone());
+                record.latest_reply_author = message.user.clone();
             }
         }
         let changed = previous.as_ref() != self.records.get(&key);
@@ -519,6 +541,7 @@ fn merge_root_metadata(record: &mut ThreadRecord, root: &SlackMessage) {
         };
     if incoming_latest_is_newer {
         record.latest_reply = root.latest_reply.clone();
+        record.latest_reply_author = None;
     }
     if root.subscribed.is_some() {
         record.subscribed = root.subscribed;
@@ -827,6 +850,29 @@ mod tests {
 
         assert!(catalog.mark_read("C1", "1.0", "3.0"));
         assert_eq!(catalog.get("C1", "1.0").unwrap().unread_reply_count(), 0);
+    }
+
+    #[test]
+    fn inbox_counts_personal_replies_without_followed_page() {
+        let mut catalog = ThreadCatalog::default();
+        for (id, sub, user) in [
+            ("1", None, "me"),
+            ("2", Some(false), "me"),
+            ("3", None, "other"),
+            ("4", Some(true), "other"),
+        ] {
+            let mut r = ThreadRecord::placeholder(ThreadKey::new("C1", id).unwrap());
+            r.latest_reply = Some("10.0".into());
+            r.participant_user_ids.insert(user.to_owned());
+            r.subscribed = sub;
+            catalog.upsert_records([r]);
+        }
+        assert_eq!(catalog.inbox_unread(Some("me")).count(), 2);
+        assert_eq!(catalog.inbox_unread(None).count(), 1);
+        for record in catalog.records.values_mut() {
+            record.mark_read();
+        }
+        assert_eq!(catalog.inbox_unread(Some("me")).count(), 0);
     }
 
     #[test]
