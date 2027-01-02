@@ -4539,6 +4539,63 @@ pub(super) mod graphical {
     }
 
     #[test]
+    fn open_conversation_is_polled_only_without_an_online_connection() {
+        run_gtk_test(|| {
+            let window = crate::window::media_popout::tests::graphical::test_window();
+            let imp = window.imp();
+            let polls = || {
+                imp.test_runtime
+                    .borrow()
+                    .as_ref()
+                    .expect("inert test runtime")
+                    .take_background_commands()
+                    .into_iter()
+                    .filter_map(|command| match command {
+                        RuntimeCommand::SyncVisible {
+                            channel_id,
+                            thread_ts,
+                        } => Some((channel_id, thread_ts)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let due = || imp.last_visible_poll.set(None);
+            polls();
+            due();
+
+            // No realtime connection: the open conversation is polled, and
+            // not again before the interval has passed.
+            assert!(window.poll_visible_messages_now());
+            assert!(!window.poll_visible_messages_now());
+            assert_eq!(polls(), [("C1".to_string(), None)]);
+
+            // An open thread is polled with it.
+            window.open_thread("C1", "1.0");
+            due();
+            assert!(window.poll_visible_messages_now());
+            assert_eq!(polls(), [("C1".to_string(), Some("1.0".to_string()))]);
+
+            // A dropped connection polls; an online one delivers by itself.
+            let transport = RealtimeTransport::BrowserSession;
+            window.set_realtime_status(RealtimeStatus::reconnecting(transport));
+            due();
+            assert!(window.poll_visible_messages_now());
+            window.set_realtime_status(RealtimeStatus::online(transport));
+            due();
+            assert!(!window.poll_visible_messages_now());
+            assert_eq!(polls().len(), 1);
+
+            // Nothing is polled without an open conversation.
+            window.set_realtime_status(RealtimeStatus::reconnecting(transport));
+            window.show_threads();
+            due();
+            assert!(!window.poll_visible_messages_now());
+            assert!(polls().is_empty());
+            window.destroy();
+        });
+    }
+
+    #[test]
     fn unnamed_bot_is_looked_up_once_and_a_failed_person_lookup_retries() {
         run_gtk_test(|| {
             let window = crate::window::media_popout::tests::graphical::test_window();

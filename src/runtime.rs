@@ -343,6 +343,11 @@ impl RuntimeCommand {
                 RuntimeTaskLane::Interactive,
                 RuntimeAdmissionPolicy::durable_action(),
             ),
+            Self::SyncVisible { channel_id, .. } => RuntimeCommandDescriptor::request(
+                channel(RuntimeOperation::VisibleSync, channel_id),
+                RuntimeTaskLane::Background,
+                RuntimeAdmissionPolicy::coalescible(RuntimeAdmissionKey::VisibleSync),
+            ),
             Self::DiscoverConversations => RuntimeCommandDescriptor::request(
                 workspace(RuntimeOperation::ConversationDiscovery),
                 RuntimeTaskLane::Background,
@@ -1444,6 +1449,7 @@ impl UserStatusSync {
 
 #[derive(Clone, Debug, Default)]
 struct WorkspaceReducerAdapter {
+    visible_sync: Arc<tokio::sync::Mutex<Option<std::time::Instant>>>,
     coordinator: Arc<Mutex<WorkspaceCoordinator>>,
     attention_metrics: Arc<AttentionMetrics>,
     store_batch_admission: Arc<tokio::sync::Mutex<()>>,
@@ -5169,6 +5175,59 @@ fn users_from_cached_projections(
         .collect()
 }
 
+/// Fetches the first page of the open conversation, and of its open thread,
+/// while no realtime connection delivers them. The snapshots go through the
+/// workspace reducer like a prefetch: no navigation, no loading state, and
+/// older pages the user scrolled to stay as they are.
+async fn sync_visible_messages(
+    connection: &RuntimeConnection,
+    events: &RuntimeEventSender,
+    channel_id: &str,
+    thread_ts: Option<String>,
+) -> Result<()> {
+    let workspace = &connection.workspace;
+    let base = workspace.revision();
+    let page = connection.slack.history(channel_id).await?;
+    publish_prefetched_history_snapshot(
+        events,
+        &connection.workspace_store,
+        workspace,
+        channel_id,
+        base,
+        page.messages,
+        !page.has_more && page.next_cursor.is_none(),
+    )
+    .await?;
+    if let Some(thread_ts) = thread_ts {
+        let base = workspace.revision();
+        let page = connection
+            .slack
+            .thread_replies(channel_id, &thread_ts)
+            .await?;
+        workspace
+            .apply_persisted_and_publish(
+                connection.workspace_store.as_ref(),
+                events,
+                MutationOrigin::WebApi,
+                WorkspaceMutation::ThreadSnapshot {
+                    channel_id: channel_id.to_owned(),
+                    thread_ts,
+                    snapshot: SnapshotEnvelope::new(
+                        base,
+                        crate::workspace_pipeline::MessagePage {
+                            messages: page.messages,
+                            complete: !page.has_more && page.next_cursor.is_none(),
+                            next_cursor: page.next_cursor,
+                            newest: false,
+                        },
+                    ),
+                },
+            )
+            .await?;
+    }
+    Ok(())
+}
+
 async fn handle_connected_command(
     command: RuntimeCommand,
     connection: RuntimeConnection,
@@ -5176,6 +5235,28 @@ async fn handle_connected_command(
     image_cache: &ImageAssetCache,
 ) -> Result<()> {
     let command = match command {
+        RuntimeCommand::SyncVisible {
+            channel_id,
+            thread_ts,
+        } => {
+            // One poll at a time, and none before the back-off of a failed
+            // one has passed: 30 s, or 90 s after a rate limit.
+            let Ok(mut retry_at) = connection.workspace.visible_sync.try_lock() else {
+                return Ok(());
+            };
+            if retry_at.is_some_and(|deadline| std::time::Instant::now() < deadline) {
+                return Ok(());
+            }
+            let before = connection.slack.rate_limit_hits();
+            let result = sync_visible_messages(&connection, events, &channel_id, thread_ts).await;
+            let limited = connection.slack.rate_limit_hits() != before;
+            *retry_at = (limited || result.is_err()).then(|| {
+                std::time::Instant::now() + Duration::from_secs(if limited { 90 } else { 30 })
+            });
+            // A failed poll is silent: it must not replace the open
+            // timeline with an error page.
+            return Ok(());
+        }
         RuntimeCommand::Huddle(command) => return connection.huddles.command(command).await,
         command => command,
     };
@@ -5409,8 +5490,8 @@ async fn handle_command(command: RuntimeCommand, context: &mut RuntimeContext<'_
         | RuntimeCommand::UpdateAttentionPreferences(_) => {
             return Err(anyhow!("session command reached connected task handler"));
         }
-        RuntimeCommand::Huddle(_) => {
-            return Err(anyhow!("huddle command reached generic task handler"));
+        RuntimeCommand::SyncVisible { .. } | RuntimeCommand::Huddle(_) => {
+            return Err(anyhow!("connection command reached generic task handler"));
         }
         RuntimeCommand::RefreshConversations => {
             crate::debug::log("runtime", "RefreshConversations");

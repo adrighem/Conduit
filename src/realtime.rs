@@ -21,6 +21,12 @@ pub struct RealtimeStatus {
 }
 
 impl RealtimeStatus {
+    /// Whether the open conversation has to be polled: nothing pushes its
+    /// new messages unless a realtime connection is online.
+    pub(crate) fn needs_visible_poll(self) -> bool {
+        self.phase != RealtimePhase::Online
+    }
+
     pub(crate) const fn connecting(transport: RealtimeTransport) -> Self {
         Self {
             transport: Some(transport),
@@ -47,5 +53,17 @@ impl RealtimeStatus {
             transport: None,
             phase: RealtimePhase::ConfigurationError,
         }
+    }
+}
+
+#[test]
+fn visible_poll_runs_only_without_an_online_connection() {
+    assert!(RealtimeStatus::default().needs_visible_poll());
+    assert!(RealtimeStatus::reconnecting(RealtimeTransport::SocketMode).needs_visible_poll());
+    for transport in [
+        RealtimeTransport::SocketMode,
+        RealtimeTransport::BrowserSession,
+    ] {
+        assert!(!RealtimeStatus::online(transport).needs_visible_poll());
     }
 }
