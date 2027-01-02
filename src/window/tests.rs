@@ -4478,6 +4478,60 @@ pub(super) mod graphical {
     }
 
     #[test]
+    fn notification_controls_and_unread_rebinding() {
+        run_gtk_test(|| {
+            let window = crate::window::media_popout::tests::graphical::test_window();
+            let settings = gio::Settings::new(crate::config::APPLICATION_ID);
+            settings
+                .set_string(crate::config::NOTIFICATIONS_MODE_V1_KEY, "personal")
+                .unwrap();
+            let group = crate::application::notification_preferences_group(&settings, &window);
+            fn find(widget: &gtk::Widget) -> Option<adw::ComboRow> {
+                if let Ok(row) = widget.clone().downcast::<adw::ComboRow>() {
+                    return Some(row);
+                }
+                let mut child = widget.first_child();
+                while let Some(w) = child {
+                    if let Some(row) = find(&w) {
+                        return Some(row);
+                    }
+                    child = w.next_sibling();
+                }
+                None
+            }
+            let combo = find(group.upcast_ref()).unwrap();
+            assert_eq!(combo.selected(), 3);
+            combo.set_selected(4);
+            assert_eq!(
+                settings
+                    .string(crate::config::NOTIFICATIONS_MODE_V1_KEY)
+                    .as_str(),
+                "custom"
+            );
+            let row = crate::sidebar_widgets::ConversationRowWidgets::new(
+                crate::sidebar_widgets::SidebarRowLayout::sidebar(),
+            );
+            let mut model = sidebar_row("C1", "engineering");
+            model.unread = true;
+            let update =
+                |m: &SidebarRowModel| row.update(m, &Default::default(), Default::default(), 0);
+            update(&model);
+            assert!(
+                row.mention.property::<bool>("visible")
+                    && row.mention.has_css_class("conversation-unread-dot")
+            );
+            model.mention_count = 3;
+            update(&model);
+            assert!(row.mention.has_css_class("mention-badge-pill"));
+            model.mention_count = 0;
+            model.unread = false;
+            update(&model);
+            assert!(!row.mention.property::<bool>("visible"));
+            window.close();
+        });
+    }
+
+    #[test]
     fn reconnect_reloads_the_visible_conversation_once() {
         run_gtk_test(|| {
             let window = crate::window::media_popout::tests::graphical::test_window();

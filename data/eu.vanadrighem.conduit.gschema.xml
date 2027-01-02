@@ -61,5 +61,15 @@
 			<summary>Main window maximized state</summary>
 			<description>Whether the main window was maximized when Conduit last closed.</description>
 		</key>
+	<key name="notifications-mode-v1" type="s">
+      <default>'standard'</default>
+      <summary>Choose which messages trigger notifications</summary>
+      <description>Choose which messages trigger notifications for this device.</description>
+    </key>
+	<key name="notifications-filter-v1" type="s">
+      <default>'{"rules":[{"mention":"me"},{"contains":["urgent","incident"],"exclude":["drill"]}]}'</default>
+      <summary>Custom notification rules in JSON</summary>
+      <description>Custom notification rules in JSON for this device.</description>
+    </key>
 	</schema>
 </schemalist>

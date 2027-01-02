@@ -1,3 +1,4 @@
+pub(crate) mod filter;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,8 @@ pub(crate) enum DeliveryState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AttentionCandidate<'a> {
+    pub(crate) channel: &'a str,
+    pub(crate) author: Option<&'a str>,
     pub(crate) text: &'a str,
     pub(crate) subtype: Option<&'a str>,
     pub(crate) mutation: MessageMutation,
@@ -64,6 +67,7 @@ pub(crate) struct AttentionCandidate<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttentionPreferences {
+    pub(crate) mode: filter::Mode,
     pub(crate) desktop_notifications: bool,
     pub(crate) direct_messages: bool,
     pub(crate) mentions_and_names: bool,
@@ -75,6 +79,7 @@ pub struct AttentionPreferences {
 impl Default for AttentionPreferences {
     fn default() -> Self {
         Self {
+            mode: filter::Mode::Standard,
             desktop_notifications: true,
             direct_messages: true,
             mentions_and_names: true,
@@ -107,10 +112,11 @@ pub enum AttentionReason {
     HistoricalDelivery,
     StaleDelivery,
     DuplicateDelivery,
+    OtherThreadReply,
 }
 
 impl AttentionReason {
-    pub(crate) const COUNT: usize = 20;
+    pub(crate) const COUNT: usize = 21;
     pub(crate) const ALL: [Self; Self::COUNT] = [
         Self::MembershipLifecycle,
         Self::NonMessageNoise,
@@ -132,6 +138,7 @@ impl AttentionReason {
         Self::HistoricalDelivery,
         Self::StaleDelivery,
         Self::DuplicateDelivery,
+        Self::OtherThreadReply,
     ];
 
     pub(crate) const fn code(self) -> &'static str {
@@ -156,6 +163,7 @@ impl AttentionReason {
             Self::HistoricalDelivery => "historical_delivery",
             Self::StaleDelivery => "stale_delivery",
             Self::DuplicateDelivery => "duplicate_delivery",
+            Self::OtherThreadReply => "other_thread_reply",
         }
     }
 
@@ -181,6 +189,7 @@ impl AttentionReason {
             Self::HistoricalDelivery => 17,
             Self::StaleDelivery => 18,
             Self::DuplicateDelivery => 19,
+            Self::OtherThreadReply => 20,
         }
     }
 }
@@ -192,8 +201,18 @@ pub struct AttentionDecision {
 }
 
 impl AttentionDecision {
-    pub(crate) fn remains_notification_relevant(
+    #[cfg(test)]
+    fn remains_notification_relevant(
         &self,
+        text: &str,
+        preferences: &AttentionPreferences,
+    ) -> bool {
+        self.recheck("", None, text, preferences)
+    }
+    pub(crate) fn recheck(
+        &self,
+        channel: &str,
+        author: Option<&str>,
         text: &str,
         preferences: &AttentionPreferences,
     ) -> bool {
@@ -201,6 +220,12 @@ impl AttentionDecision {
             return false;
         }
 
+        if let Some(result) = preferences
+            .mode
+            .matches(&self.reasons, text, channel, author)
+        {
+            return result;
+        }
         self.reasons.iter().copied().any(|reason| match reason {
             AttentionReason::DirectMessage => preferences.direct_messages,
             AttentionReason::DirectMention | AttentionReason::BroadcastMention => {
@@ -294,7 +319,9 @@ impl AttentionPolicy {
         {
             reasons.push(AttentionReason::KeywordOrPhrase);
         }
-        if candidate.thread_relationship.is_relevant() {
+        if candidate.thread_relationship == ThreadRelationship::UnrelatedReply {
+            reasons.push(AttentionReason::OtherThreadReply);
+        } else if candidate.thread_relationship.is_relevant() {
             reasons.push(match candidate.thread_relationship {
                 ThreadRelationship::Started => AttentionReason::StartedThreadReply,
                 ThreadRelationship::Participated => AttentionReason::ParticipatedThreadReply,
@@ -304,11 +331,22 @@ impl AttentionPolicy {
                 }
             });
         }
-        let notification_relevant = reasons
-            .iter()
-            .copied()
-            .any(|reason| relevance_reason_enabled(reason, &self.preferences));
-        if !notification_relevant {
+        let notification_relevant = self
+            .preferences
+            .mode
+            .matches(
+                &reasons,
+                candidate.text,
+                candidate.channel,
+                candidate.author,
+            )
+            .unwrap_or_else(|| {
+                reasons
+                    .iter()
+                    .copied()
+                    .any(|reason| relevance_reason_enabled(reason, &self.preferences))
+            });
+        if reasons.is_empty() || !notification_relevant {
             reasons.push(AttentionReason::OrdinaryMessage);
         }
 
@@ -511,8 +549,128 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn custom_thread_filter_includes_every_fresh_reply_and_rechecks_it() {
+        let prefs=AttentionPreferences{mode:filter::Mode::Custom(filter::Filter::parse(r#"{"rules":[{"mention":"any"},{"channels":["CDEV"]},{"dm":true},{"thread":true}]}"#).unwrap()),..Default::default()};
+        let policy = AttentionPolicy::new(prefs.clone());
+        for thread_relationship in [
+            ThreadRelationship::Started,
+            ThreadRelationship::Participated,
+            ThreadRelationship::Subscribed,
+            ThreadRelationship::UnrelatedReply,
+            ThreadRelationship::NotAReply,
+        ] {
+            let msg = AttentionCandidate {
+                thread_relationship,
+                text: "new",
+                ..candidate()
+            };
+            let result = policy.decide(msg);
+            let expected = thread_relationship != ThreadRelationship::NotAReply;
+            assert_eq!(result.send_notification, expected);
+            assert_eq!(result.recheck("C1", Some("U1"), "new", &prefs), expected);
+            for suppressed in [
+                AttentionCandidate { muted: true, ..msg },
+                AttentionCandidate {
+                    author_is_self: true,
+                    ..msg
+                },
+                AttentionCandidate {
+                    delivery: DeliveryState::Historical,
+                    ..msg
+                },
+            ] {
+                assert!(!policy.decide(suppressed).send_notification);
+            }
+        }
+        for msg in [
+            AttentionCandidate {
+                channel: "CDEV",
+                ..candidate()
+            },
+            AttentionCandidate {
+                text: "<!here>",
+                ..candidate()
+            },
+            AttentionCandidate {
+                text: "<@U_SELF>",
+                ..candidate()
+            },
+            AttentionCandidate {
+                conversation: ConversationKind::DirectMessage,
+                ..candidate()
+            },
+        ] {
+            assert!(policy.decide(msg).send_notification);
+        }
+    }
+
+    #[test]
+    fn notification_modes_and_filter_recheck() {
+        use filter::{Filter, Mode};
+        let custom=Mode::Custom(Filter::parse(r#"{"rules":[{"mention":"me"},{"channels":["C1"],"from":["U1"],"contains":["urgent"],"exclude":["drill"]}]}"#).unwrap());
+        for (mode, text, expected) in [
+            (Mode::All, "normal", true),
+            (Mode::Tags, "normal", false),
+            (Mode::Tags, "<!here>", true),
+            (Mode::Tags, "<!channel>", true),
+            (Mode::Tags, "<!everyone>", true),
+            (Mode::Personal, "<!here>", false),
+            (Mode::Personal, "<@U_SELF>", true),
+            (custom.clone(), "URGÉNT", true),
+            (custom.clone(), "urgent drill", false),
+            (custom.clone(), "<@U_SELF>", true),
+        ] {
+            let prefs = AttentionPreferences {
+                mode,
+                ..Default::default()
+            };
+            let policy = AttentionPolicy::new(prefs.clone());
+            let msg = AttentionCandidate {
+                text,
+                ..candidate()
+            };
+            let result = policy.decide(msg);
+            assert_eq!(result.send_notification, expected, "{text}");
+            assert_eq!(result.recheck("C1", Some("U1"), text, &prefs), expected);
+            assert!(
+                !policy
+                    .decide(AttentionCandidate { muted: true, ..msg })
+                    .send_notification
+            );
+            assert!(
+                !policy
+                    .decide(AttentionCandidate {
+                        author_is_self: true,
+                        ..msg
+                    })
+                    .send_notification
+            );
+            assert!(
+                !policy
+                    .decide(AttentionCandidate {
+                        delivery: DeliveryState::Stale,
+                        ..msg
+                    })
+                    .send_notification
+            );
+        }
+        assert_eq!(custom.matches(&[], "urgent", "C2", Some("U1")), Some(false));
+        assert_eq!(custom.matches(&[], "urgent", "C1", Some("U2")), Some(false));
+        for bad in [
+            r#"{"rules":[]}"#,
+            r#"{"rules":[{}]}"#,
+            r#"{"rules":[{"conains":["a"]}]}"#,
+            r#"{"rules":[{"contains":[" "]}]}"#,
+        ] {
+            assert!(Filter::parse(bad).is_err());
+        }
+    }
+
     fn candidate() -> AttentionCandidate<'static> {
         AttentionCandidate {
+            channel: "C1",
+            author: Some("U1"),
             text: "status update",
             subtype: None,
             mutation: MessageMutation::Posted,

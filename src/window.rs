@@ -14936,7 +14936,12 @@ impl ConduitWindow {
             .as_ref()
             .map(attention_settings::load)
             .is_some_and(|preferences| {
-                decision.remains_notification_relevant(&message.visible_text(), &preferences)
+                decision.recheck(
+                    channel_id,
+                    message.user.as_deref(),
+                    &message.visible_text(),
+                    &preferences,
+                )
             });
         if !remains_relevant {
             return;
@@ -14949,7 +14954,11 @@ impl ConduitWindow {
             .get(channel_id)
             .is_some_and(SlackConversation::is_muted_conversation);
         if attention_notification_should_deliver(
-            self.is_active(),
+            self.is_visible()
+                && self.is_active()
+                && message
+                    .thread_root_ts()
+                    .is_none_or(|ts| self.selected_thread_ts().as_deref() == Some(ts)),
             self.visible_channel_id().as_deref(),
             channel_id,
             muted,
@@ -15057,7 +15066,9 @@ impl ConduitWindow {
                 notification.message.ts.clone(),
             );
             if !current_preferences.as_ref().is_some_and(|preferences| {
-                notification.decision.remains_notification_relevant(
+                notification.decision.recheck(
+                    &notification.channel_id,
+                    notification.message.user.as_deref(),
                     &notification.message.visible_text(),
                     preferences,
                 )
@@ -15079,7 +15090,12 @@ impl ConduitWindow {
                 .as_ref()
                 .is_some_and(SlackConversation::is_muted_conversation);
             if !attention_notification_should_deliver(
-                self.is_active(),
+                self.is_visible()
+                    && self.is_active()
+                    && notification
+                        .message
+                        .thread_root_ts()
+                        .is_none_or(|ts| self.selected_thread_ts().as_deref() == Some(ts)),
                 self.visible_channel_id().as_deref(),
                 &notification.channel_id,
                 muted,
