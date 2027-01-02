@@ -773,6 +773,9 @@ impl RuntimeFailure {
     pub fn from_error(error: &anyhow::Error) -> Self {
         for source in error.chain() {
             if let Some(slack) = source.downcast_ref::<crate::slack::SlackError>() {
+                if let Some(failure) = Self::rejected_slash_command(slack) {
+                    return failure;
+                }
                 if slack.is_permission_denied() {
                     return Self::validation(
                         "Slack does not allow this action for this conversation.",
@@ -785,6 +788,38 @@ impl RuntimeFailure {
             }
         }
         Self::internal()
+    }
+
+    /// Slack decides which slash commands exist and which a sign-in may run,
+    /// so its refusal names Slack's own error code and the way to post the
+    /// line as text instead. The code is shown only when it looks like one:
+    /// never raw response text or command arguments.
+    fn rejected_slash_command(error: &crate::slack::SlackError) -> Option<Self> {
+        let crate::slack::SlackError::Api { method, code } = error else {
+            return None;
+        };
+        if method != "chat.command"
+            || !matches!(
+                error.category(),
+                crate::slack::SlackErrorCategory::Unexpected
+            )
+        {
+            return None;
+        }
+        let reason = if !code.is_empty()
+            && code.len() <= 48
+            && code
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        {
+            format!(" ({code})")
+        } else {
+            String::new()
+        };
+        Some(Self::validation(format!(
+            "Slack did not run the command{reason}. Nothing was posted. \
+             Start with a space to send it as text."
+        )))
     }
 
     pub fn validation(message: impl Into<String>) -> Self {

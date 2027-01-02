@@ -127,8 +127,10 @@ pub struct HydratedComposerText {
     pub mentions: Vec<MentionSpan>,
 }
 
-/// Slash commands Conduit runs through `chat.command`. Apps answer with
-/// regular or ephemeral messages, rendered like any other message.
+/// Slash commands Conduit knows by name, so a unique prefix runs them
+/// (`/teams` runs `/teams-calls`). Every other command goes to Slack as
+/// typed, through `chat.command`. Apps answer with regular or ephemeral
+/// messages, rendered like any other message.
 pub const SUPPORTED_SLASH_COMMANDS: &[&str] = &["giphy", "teams-calls"];
 
 /// Supported commands that do nothing useful without arguments, with the
@@ -144,7 +146,6 @@ pub struct SlashCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlashCommandValidation {
     Supported(SlashCommand),
-    Unsupported { name: String, arguments: String },
     MissingArguments { usage: &'static str },
     NotACommand,
 }
@@ -190,33 +191,30 @@ pub fn resolve_slash_command(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Only a message that starts with the slash is a command: a leading
+/// space (or anything else) posts the text as an ordinary message, which is
+/// how to send a slash-prefixed line without running it. A command Conduit
+/// does not know goes to Slack under the name as typed, never a guessed one.
 pub fn validate_slash_command(text: &str) -> SlashCommandValidation {
-    let trimmed = text.trim();
-    if !trimmed.starts_with('/') {
+    if !text.starts_with('/') {
         return SlashCommandValidation::NotACommand;
     }
-    match parse_slash_command(trimmed) {
-        Some(cmd) => {
-            if let Some(name) = resolve_slash_command(&cmd.name) {
-                if let Some((_, usage)) = SLASH_COMMAND_USAGE
-                    .iter()
-                    .find(|(command, _)| *command == name && cmd.arguments.is_empty())
-                {
-                    return SlashCommandValidation::MissingArguments { usage };
-                }
-                SlashCommandValidation::Supported(SlashCommand {
-                    name: name.to_string(),
-                    arguments: cmd.arguments,
-                })
-            } else {
-                SlashCommandValidation::Unsupported {
-                    name: cmd.name,
-                    arguments: cmd.arguments,
-                }
-            }
-        }
-        None => SlashCommandValidation::NotACommand,
+    let Some(cmd) = parse_slash_command(text) else {
+        return SlashCommandValidation::NotACommand;
+    };
+    let Some(name) = resolve_slash_command(&cmd.name) else {
+        return SlashCommandValidation::Supported(cmd);
+    };
+    if let Some((_, usage)) = SLASH_COMMAND_USAGE
+        .iter()
+        .find(|(command, _)| *command == name && cmd.arguments.is_empty())
+    {
+        return SlashCommandValidation::MissingArguments { usage };
     }
+    SlashCommandValidation::Supported(SlashCommand {
+        name: name.to_string(),
+        arguments: cmd.arguments,
+    })
 }
 
 const RICH_COMPOSER_DRAFT_PREFIX: &str = "conduit-rich-v1:";
@@ -3397,13 +3395,28 @@ mod tests {
                 arguments: "standup".to_string(),
             })
         );
-        assert_eq!(
-            validate_slash_command("/shrug"),
-            SlashCommandValidation::Unsupported {
-                name: "shrug".to_string(),
-                arguments: String::new(),
-            }
-        );
+        for (input, name, arguments) in [
+            ("/shrug", "shrug", ""),
+            ("/Remind me tomorrow", "remind", "me tomorrow"),
+            ("/new_app Do This", "new_app", "Do This"),
+            ("/teams-callsx now", "teams-callsx", "now"),
+        ] {
+            assert_eq!(
+                validate_slash_command(input),
+                SlashCommandValidation::Supported(SlashCommand {
+                    name: name.to_string(),
+                    arguments: arguments.to_string(),
+                }),
+                "{input}"
+            );
+        }
+        for text in [" /shrug", "\n/giphy cat", " /giphy", "/etc/hosts is gone"] {
+            assert_eq!(
+                validate_slash_command(text),
+                SlashCommandValidation::NotACommand,
+                "{text:?}"
+            );
+        }
         assert_eq!(
             validate_slash_command("hello world"),
             SlashCommandValidation::NotACommand
