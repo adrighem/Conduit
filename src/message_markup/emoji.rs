@@ -3,7 +3,7 @@
 //!
 //! Sizes follow Slack: emoji inside a sentence render at
 //! [`INLINE_EMOJI_SIZE`], while a message made of nothing but emoji renders
-//! them at the reaction size.
+//! them at jumbo size.
 
 use crate::emoji::{EmojiCatalog, EmojiValue};
 

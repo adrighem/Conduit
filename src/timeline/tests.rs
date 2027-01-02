@@ -2935,16 +2935,16 @@ mod graphical {
     }
 
     #[test]
-    fn test_reaction_images_sized_to_32px_and_quick_bar_to_20px() {
+    fn test_reaction_images_sized_to_16px_and_quick_bar_to_20px() {
         run_gtk_test(|| {
-            assert_eq!(REACTION_EMOJI_SIZE, 32);
+            assert_eq!(REACTION_EMOJI_SIZE, 16);
 
-            // 1. Pixbuf scaling scales to 32px max
+            // 1. Pixbuf scaling scales to 16px max
             let large_pixbuf =
                 gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, 128, 64).unwrap();
             let scaled = scale_reaction_pixbuf(&large_pixbuf, REACTION_EMOJI_SIZE);
-            assert_eq!(scaled.width(), 32);
-            assert_eq!(scaled.height(), 16);
+            assert_eq!(scaled.width(), 16);
+            assert_eq!(scaled.height(), 8);
 
             // 2. Custom emoji picture sizing and paintable bounds
             let temp_dir = TempTestDir::new("reaction-test");
@@ -2956,19 +2956,19 @@ mod graphical {
 
             let widget = load_custom_emoji_picture(&img_path, REACTION_EMOJI_SIZE);
             let pic = widget.downcast::<Picture>().expect("expected Picture");
-            assert_eq!(pic.width_request(), 32);
-            assert_eq!(pic.height_request(), 32);
+            assert_eq!(pic.width_request(), 16);
+            assert_eq!(pic.height_request(), 16);
             assert!(pic.can_shrink());
             let paintable = pic.paintable().expect("expected paintable");
-            assert_eq!(paintable.intrinsic_width(), 32);
-            assert_eq!(paintable.intrinsic_height(), 32);
+            assert_eq!(paintable.intrinsic_width(), 16);
+            assert_eq!(paintable.intrinsic_height(), 16);
 
             // 3. Add-reaction pill icon: themed symbolic icon, emoji-height box
             let add_widget = load_add_reaction_widget(ADD_REACTION_ICON_SIZE, REACTION_EMOJI_SIZE);
             let add_icon = add_widget.downcast::<Image>().expect("expected Image");
             assert_eq!(add_icon.icon_name().as_deref(), Some(ADD_REACTION_ICON));
             assert_eq!(add_icon.pixel_size(), ADD_REACTION_ICON_SIZE);
-            assert_eq!(add_icon.height_request(), 32);
+            assert_eq!(add_icon.height_request(), 16);
 
             // 4. Quick bar button sizing
             let quick_bar = Box::new(Orientation::Horizontal, 2);
@@ -3420,7 +3420,7 @@ mod graphical {
             for (name, format) in [("wide.png", "png"), ("wide.jpg", "jpeg")] {
                 let path = temp_dir.path().join(name);
                 save_test_image(&path, format, 96, 48);
-                let widget = load_custom_emoji_picture(&path, REACTION_EMOJI_SIZE);
+                let widget = load_custom_emoji_picture(&path, JUMBO_EMOJI_SIZE);
                 let pic = widget.downcast::<Picture>().expect("expected Picture");
                 let paintable = pic.paintable().expect("expected paintable");
                 // The 32 px fit holds before the decode lands...
@@ -3445,7 +3445,7 @@ mod graphical {
             let temp_dir = TempTestDir::new("reaction-pixbuf");
             let path = temp_dir.path().join("big.png");
             save_test_image(&path, "png", 256, 128);
-            let widget = load_custom_emoji_picture(&path, REACTION_EMOJI_SIZE);
+            let widget = load_custom_emoji_picture(&path, JUMBO_EMOJI_SIZE);
             let pic = widget.downcast::<Picture>().expect("expected Picture");
             let paintable = pic.paintable().expect("expected paintable");
             assert_eq!(paintable.intrinsic_width(), 32);
@@ -3469,7 +3469,7 @@ mod graphical {
             for _ in 0..40 {
                 pills.append(&load_custom_emoji_picture(&path, REACTION_EMOJI_SIZE));
             }
-            // The quick bar shows the same emoji smaller, from the same decode.
+            // The quick bar shows the same emoji larger, from the same decode.
             let quick = load_custom_emoji_picture(&path, QUICK_BAR_EMOJI_SIZE)
                 .downcast::<Picture>()
                 .expect("picture");
