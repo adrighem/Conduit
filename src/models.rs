@@ -1418,19 +1418,32 @@ impl SlackMessage {
         non_empty(self.user.as_deref())
     }
 
+    /// Slack may attribute a user-token post to both the sender and the app.
+    /// Invoking a bot alone does not make its response the user's own post.
+    fn written_by(&self, user_id: Option<&str>) -> bool {
+        let Some(user_id) = user_id.filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        self.author_user_id() == Some(user_id)
+            || (self.app_invoking_user_id() == Some(user_id)
+                && non_empty(self.client_msg_id.as_deref()).is_some()
+                && self.subtype.is_none())
+    }
+
     /// Whether `user_id` wrote this message and may edit its text.
     pub(crate) fn editable_by(&self, user_id: Option<&str>) -> bool {
-        self.deletable_by(user_id)
+        self.written_by(user_id)
+            && self.is_ephemeral != Some(true)
+            && !self.ts.trim().is_empty()
             && matches!(self.subtype.as_deref(), None | Some("me_message"))
-            && !self.body_text().trim().is_empty()
+            && non_empty(self.text.as_deref()).is_some()
     }
 
     /// Whether `user_id` wrote this message and may delete it. Joins, topic
     /// changes and other system messages name a user but are not theirs, and
     /// ephemeral ones do not exist on the server.
     pub(crate) fn deletable_by(&self, user_id: Option<&str>) -> bool {
-        user_id.is_some()
-            && self.author_user_id() == user_id
+        self.written_by(user_id)
             && self.is_ephemeral != Some(true)
             && !self.ts.trim().is_empty()
             && matches!(
