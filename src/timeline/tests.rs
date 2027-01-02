@@ -349,7 +349,10 @@ fn missing_bot_name_loads_after_cache_roundtrip_without_becoming_a_user() {
         bot_id: Some("B123".into()),
         ..Default::default()
     });
-    assert_eq!(crate::rendering::extract_user_ids(&message), vec!["B123"]);
+    assert_eq!(
+        crate::rendering::extract_user_ids(&message),
+        vec!["B123", "USLACKBOT"]
+    );
     let old = test_context();
     let mut ctx = old.clone();
     Arc::make_mut(&mut ctx.user_names).insert("B123".into(), "Example Bot".into());
@@ -3635,15 +3638,20 @@ mod graphical {
     }
 
     #[test]
-    fn bot_message_without_an_icon_shows_the_looked_up_bot_avatar() {
+    fn bot_message_without_an_icon_shows_the_bot_icon_or_slackbot() {
         run_gtk_test(|| {
             let decodes = ManualDecodes::install();
             let assets = AssetCacheTestDir::new("bot-avatar");
-            let path = assets.0.join("bot.png");
-            save_test_image(&path, "png", 72, 72);
             let mut ctx = test_context();
+            let mut cache = |key: &str, name: &str| {
+                let path = assets.0.join(name);
+                save_test_image(&path, "png", 72, 72);
+                ctx.image_assets.insert(key.to_string(), path);
+            };
             // The looked-up icon is cached under the bot's key, not a URL.
-            ctx.image_assets.insert("bot-avatar:B123".to_string(), path);
+            cache("bot-avatar:B123", "bot.png");
+            let slackbot_url = "https://avatars.slack-edge.com/slackbot.png";
+            cache(slackbot_url, "slackbot.png");
             let bot = |ts: &str, bot_id: &str| {
                 let mut message = SlackMessage {
                     ts: ts.to_string(),
@@ -3653,29 +3661,42 @@ mod graphical {
                 message.refresh_canonical_content();
                 message
             };
-            let messages = [bot("1.0", "B123"), bot("2.0", "B999")];
+            let person = SlackMessage {
+                ts: "3.0".to_string(),
+                user: Some("U404".to_string()),
+                ..Default::default()
+            };
+            let messages = [bot("1.0", "B123"), bot("2.0", "B999"), person];
+            let shown = |ctx: &MessageRenderContext| {
+                let column = Box::new(Orientation::Vertical, 0);
+                let window = gtk::Window::new();
+                window.set_child(Some(&column));
+                window.present();
+                for message in &messages {
+                    column.append(&build_avatar_widget(message, ctx));
+                }
+                pump(50);
+                decodes.finish_all();
+                pump(20);
+                let shown = descendants(column.upcast_ref())
+                    .into_iter()
+                    .filter_map(|widget| widget.downcast::<adw::Avatar>().ok())
+                    .map(|avatar| avatar.custom_image().is_some())
+                    .collect::<Vec<_>>();
+                window.destroy();
+                shown
+            };
 
-            let column = Box::new(Orientation::Vertical, 0);
-            let window = gtk::Window::new();
-            window.set_child(Some(&column));
-            window.present();
-            for message in &messages {
-                column.append(&build_avatar_widget(message, &ctx));
-            }
-            pump_until(500, || !decodes.0.running().is_empty());
-            decodes.finish_all();
-            pump(20);
-            let avatars: Vec<adw::Avatar> = descendants(column.upcast_ref())
-                .into_iter()
-                .filter_map(|widget| widget.downcast::<adw::Avatar>().ok())
-                .collect();
-            assert_eq!(avatars.len(), 2);
-            assert!(avatars[0].custom_image().is_some(), "the bot icon shows");
-            assert!(
-                avatars[1].custom_image().is_none(),
-                "a bot without a cached icon keeps the fallback"
+            // Without Slackbot's picture only the looked-up icon shows.
+            assert_eq!(shown(&ctx), [true, false, false]);
+
+            // With it, the bot Slack could not resolve gets Slackbot's
+            // picture; a person without a picture never does.
+            Arc::make_mut(&mut ctx.user_avatar_urls).insert(
+                crate::models::SLACKBOT_USER_ID.to_string(),
+                slackbot_url.to_string(),
             );
-            window.destroy();
+            assert_eq!(shown(&ctx), [true, true, false]);
         });
     }
 

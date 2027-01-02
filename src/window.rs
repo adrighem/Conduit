@@ -3512,8 +3512,14 @@ fn message_image_asset_requests<'a, T: std::borrow::Borrow<SlackMessage> + 'a>(
             .or_else(|| msg.avatar_url())
         {
             retain_image_asset_request(&mut requests, bounded_image_asset_request(url));
-        } else if let Some(key) = msg.bot_avatar_key() {
-            retain_image_asset_request(&mut requests, Some((key.clone(), key)));
+        } else if msg.lacks_app_avatar() {
+            if let Some(key) = msg.bot_avatar_key() {
+                retain_image_asset_request(&mut requests, Some((key.clone(), key)));
+            }
+            // Slackbot's picture stands in while the bot has no icon.
+            if let Some(url) = avatar_urls.get(crate::models::SLACKBOT_USER_ID) {
+                retain_image_asset_request(&mut requests, bounded_image_asset_request(url));
+            }
         }
     }
     let mut requests = requests.into_iter().collect::<Vec<_>>();

@@ -8,7 +8,7 @@ use gtk::{
 };
 
 use crate::message_markup::MessageRenderContext;
-use crate::models::{SlackFile, SlackMessage};
+use crate::models::{SlackFile, SlackMessage, SLACKBOT_USER_ID};
 
 use super::actions::{
     ActionHandler, HoverEvent, OpenMediaCallback, TimelineAction, ToggleReactionCallback,
@@ -453,17 +453,26 @@ pub fn build_avatar_widget(message: &SlackMessage, context: &MessageRenderContex
         .map(String::as_str)
         .or_else(|| message.avatar_url());
 
-    let fallback = if avatar_source_url.is_none() {
-        message.bot_avatar_key()
-    } else {
-        None
+    // Only cached downloads: the sources come from Slack (icon_url, bot
+    // icons) and must never be opened as a local path.
+    let cached = |source: &str| resolve_cached_asset_path(source, context);
+    let path = match avatar_source_url {
+        Some(url) => cached(url),
+        // An app message without a picture: the icon looked up for its bot,
+        // and until or unless there is one, Slackbot's picture.
+        None => message
+            .bot_avatar_key()
+            .and_then(|key| cached(&key))
+            .or_else(|| {
+                message
+                    .lacks_app_avatar()
+                    .then(|| context.user_avatar_urls.get(SLACKBOT_USER_ID))
+                    .flatten()
+                    .and_then(|url| cached(url))
+            }),
     };
-    if let Some(url) = avatar_source_url.or(fallback.as_deref()) {
-        // Only cached downloads: `url` comes from Slack (icon_url, bot icons)
-        // and must never be opened as a local path.
-        if let Some(path) = resolve_cached_asset_path(url, context) {
-            set_avatar_image_when_mapped(&avatar, &path);
-        }
+    if let Some(path) = path {
+        set_avatar_image_when_mapped(&avatar, &path);
     }
     avatar.upcast::<Widget>()
 }

@@ -3561,6 +3561,40 @@ fn bot_avatar_requests_deduplicate_and_refresh_only_matching_messages() {
 }
 
 #[test]
+fn bot_without_an_icon_requests_and_follows_the_slackbot_picture() {
+    let mut bot = SlackMessage {
+        ts: "1".into(),
+        bot_id: Some("B123".into()),
+        ..Default::default()
+    };
+    bot.refresh_canonical_content();
+    let person = SlackMessage {
+        ts: "2".into(),
+        user: Some("U404".into()),
+        ..Default::default()
+    };
+    let slackbot_url = "https://avatars.slack-edge.com/slackbot.png";
+    let avatars = HashMap::from([("USLACKBOT".to_string(), slackbot_url.to_string())]);
+    let messages = [bot, person];
+    let keys = message_image_asset_requests(&messages, &avatars, &HashMap::new())
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect::<Vec<_>>();
+    assert_eq!(keys, ["bot-avatar:B123", slackbot_url]);
+
+    // Slackbot's picture arriving redraws the bot's row, not the person's.
+    assert_eq!(
+        messages_showing_image_asset(
+            &messages,
+            &HashMap::new(),
+            |key| key == slackbot_url,
+            &HashSet::from(["USLACKBOT".to_string()]),
+        ),
+        HashSet::from(["1".to_string()])
+    );
+}
+
+#[test]
 fn message_image_requests_include_each_cached_avatar_once() {
     let messages = [
         SlackMessage {

@@ -17,6 +17,10 @@ pub fn extract_user_ids(message: &SlackMessage) -> Vec<String> {
     {
         ids.push(user.to_string());
     }
+    // Its row may show Slackbot's picture, so a change to that reaches it.
+    if message.lacks_app_avatar() {
+        ids.push(crate::models::SLACKBOT_USER_ID.to_string());
+    }
     if message.content_version == crate::rich_message::MESSAGE_CONTENT_VERSION {
         ids.extend(
             message
