@@ -5211,7 +5211,9 @@ impl ConduitWindow {
             if window.media_popped_out() {
                 window.close_media_viewer();
             }
-            glib::Propagation::Proceed
+            // Keep the same workspace, drafts and realtime worker alive.
+            window.set_visible(false);
+            glib::Propagation::Stop
         });
         self.connect_widget(&imp.connect_button.get(), |window| window.start_auth());
         let weak_window = self.downgrade();

@@ -77,6 +77,7 @@ pub mod timeline;
 mod timeline_document_widget;
 mod timeline_media;
 pub mod timeline_message_widget;
+mod tray;
 mod unread_ledger;
 mod window;
 mod workspace_pipeline;
