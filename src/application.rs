@@ -360,6 +360,104 @@ fn bind_notification_control_sensitivity(
     });
 }
 
+const MIN_TEXT_SCALE: i32 = 70;
+const MAX_TEXT_SCALE: i32 = 150;
+
+fn change_text_scale(delta: i32) {
+    adjust_text_scale(
+        &gio::Settings::new(config::APPLICATION_ID),
+        config::MESSAGE_TEXT_SCALE,
+        delta,
+    );
+}
+
+fn adjust_text_scale(settings: &gio::Settings, key: &str, delta: i32) {
+    if delta == 0 {
+        settings.reset(key);
+        return;
+    }
+    let scale = settings.int(key);
+    let next = (scale + delta).clamp(MIN_TEXT_SCALE, MAX_TEXT_SCALE);
+    if next != scale && settings.set_int(key, next).is_err() {
+        glib::g_warning!("conduit", "Could not save text size");
+    }
+}
+
+fn text_size_row(settings: &gio::Settings, key: &'static str) -> adw::ActionRow {
+    let interface = key == config::INTERFACE_TEXT_SCALE;
+    let (title, subtitle) = if interface {
+        (
+            gettext("Interface font size"),
+            gettext("Sidebar, menus and controls"),
+        )
+    } else {
+        (
+            gettext("Message text size"),
+            gettext("Channels, direct messages and threads"),
+        )
+    };
+    let row = adw::ActionRow::builder()
+        .title(&title)
+        .subtitle(subtitle)
+        .build();
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    controls.add_css_class("linked");
+    controls.set_valign(gtk::Align::Center);
+    let smaller = gtk::Button::from_icon_name("list-remove-symbolic");
+    let reset = gtk::Button::new();
+    let larger = gtk::Button::from_icon_name("list-add-symbolic");
+    for (button, delta, label) in [
+        (
+            &smaller,
+            -5,
+            if interface {
+                gettext("Decrease interface font size")
+            } else {
+                gettext("Decrease message text size")
+            },
+        ),
+        (
+            &reset,
+            0,
+            if interface {
+                gettext("Reset interface font size to 100%")
+            } else {
+                gettext("Reset message text size to 100%")
+            },
+        ),
+        (
+            &larger,
+            5,
+            if interface {
+                gettext("Increase interface font size")
+            } else {
+                gettext("Increase message text size")
+            },
+        ),
+    ] {
+        let settings = settings.clone();
+        button.connect_clicked(move |_| adjust_text_scale(&settings, key, delta));
+        button.set_tooltip_text(Some(&label));
+        button.update_property(&[gtk::accessible::Property::Label(&label)]);
+        controls.append(button);
+    }
+    reset.set_width_request(78);
+    settings
+        .bind(key, &reset, "label")
+        .get_only()
+        .mapping(|value, _| Some(format!("{}%", value.get::<i32>()?).to_value()))
+        .build();
+    for (button, limit) in [(&smaller, MIN_TEXT_SCALE), (&larger, MAX_TEXT_SCALE)] {
+        settings
+            .bind(key, button, "sensitive")
+            .get_only()
+            .mapping(move |value, _| Some((value.get::<i32>()? != limit).to_value()))
+            .build();
+    }
+    row.add_suffix(&controls);
+    row
+}
+
 fn notification_preferences_group(
     settings: &gio::Settings,
     window: &ConduitWindow,
@@ -894,6 +992,15 @@ impl ConduitApplication {
             })
             .build();
         self.add_action_entries([
+            gio::ActionEntry::builder("smaller-text")
+                .activate(|_: &Self, _, _| change_text_scale(-5))
+                .build(),
+            gio::ActionEntry::builder("larger-text")
+                .activate(|_: &Self, _, _| change_text_scale(5))
+                .build(),
+            gio::ActionEntry::builder("reset-text")
+                .activate(|_: &Self, _, _| change_text_scale(0))
+                .build(),
             quit_action,
             shortcuts_action,
             preferences_action,
@@ -1163,6 +1270,32 @@ impl ConduitApplication {
             .title("Preferences")
             .icon_name("view-list-symbolic")
             .build();
+        let reading = adw::PreferencesGroup::builder()
+            .title(gettext("Reading"))
+            .build();
+        reading.add(&text_size_row(&settings, config::INTERFACE_TEXT_SCALE));
+        reading.add(&text_size_row(&settings, config::MESSAGE_TEXT_SCALE));
+        let preview = gtk::Label::builder()
+            .label(gettext(
+                "The new designs are ready. Can we review them together?",
+            ))
+            .wrap(true)
+            .xalign(0.0)
+            .margin_top(14)
+            .margin_bottom(14)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+        preview.add_css_class("document");
+        preview.add_css_class("message-size-preview");
+        let sample = adw::PreferencesRow::builder()
+            .child(&preview)
+            .activatable(false)
+            .selectable(false)
+            .build();
+        reading.add(&sample);
+
+        page.add(&reading);
         page.add(&notifications_group);
         page.add(&realtime_group);
         page.add(&account_group);
@@ -1567,5 +1700,32 @@ mod tests {
                 assert!(!dialog.can_close());
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod graphical {
+    use super::*;
+    use crate::timeline::tests::run_gtk_test;
+
+    #[test]
+    fn interface_scale_is_independent_and_resettable() {
+        run_gtk_test(|| {
+            adw::init().unwrap();
+            let settings = crate::window::load_application_settings();
+            let ui = config::INTERFACE_TEXT_SCALE;
+            let messages = config::MESSAGE_TEXT_SCALE;
+            adjust_text_scale(&settings, messages, -10);
+            assert_eq!(settings.int(ui), 100);
+            adjust_text_scale(&settings, ui, -5);
+            assert_eq!(settings.int(ui), 95);
+            adjust_text_scale(&settings, ui, -100);
+            assert_eq!(settings.int(ui), MIN_TEXT_SCALE);
+            adjust_text_scale(&settings, ui, 100);
+            assert_eq!(settings.int(ui), MAX_TEXT_SCALE);
+            adjust_text_scale(&settings, ui, 0);
+            assert_eq!(settings.int(ui), 100);
+            assert_eq!(settings.int(messages), 90);
+        });
     }
 }

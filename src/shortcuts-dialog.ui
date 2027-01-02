@@ -3,6 +3,29 @@
   <object class="GtkShortcutsWindow" id="shortcuts_dialog">
     <child>
       <object class="GtkShortcutsSection">
+        <property name="title" translatable="yes">Reading</property>
+        <child>
+          <object class="GtkShortcutsShortcut">
+            <property name="title" translatable="yes" context="shortcut window">Decrease Message Text Size</property>
+            <property name="accelerator">&lt;Control&gt;minus</property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkShortcutsShortcut">
+            <property name="title" translatable="yes" context="shortcut window">Increase Message Text Size</property>
+            <property name="accelerator">&lt;Control&gt;plus</property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkShortcutsShortcut">
+            <property name="title" translatable="yes" context="shortcut window">Reset Message Text Size</property>
+            <property name="accelerator">&lt;Control&gt;0</property>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="GtkShortcutsSection">
         <property name="title" translatable="yes">Workspace</property>
         <child>
           <object class="GtkShortcutsShortcut">
