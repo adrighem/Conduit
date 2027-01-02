@@ -257,6 +257,7 @@ pub enum ComposerBlockKind {
     NumberedList,
     Quote,
     Preformatted,
+    Table,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,16 +297,44 @@ struct ComposerLine {
 }
 
 impl RichComposerDraft {
+    /// Only new posts use implicit conversion. Editing and draft equality
+    /// checks must always serialize the exact stored format.
+    pub fn new_message_payload(&self) -> Option<ComposerMessagePayload> {
+        if self.blocks.is_empty()
+            && self.styles.is_empty()
+            && self.mentions.is_empty()
+            && self.entities.is_empty()
+            && self.attachments.is_empty()
+        {
+            if let Some(tables) = crate::chat_markdown::automatic_tables(&self.text) {
+                if tables.is_empty() {
+                    // A mixed Markdown document is a single literal span. Even
+                    // Markdown links must retain their original delimiters.
+                    let literal = json!({"type": "text", "text": self.text});
+                    let section = json!({"type": "rich_text_section", "elements": [literal]});
+                    return Some(ComposerMessagePayload {
+                        fallback_text: self.text.clone(),
+                        blocks_json: json!([{"type": "rich_text", "elements": [section]}])
+                            .to_string(),
+                    });
+                }
+                return Self {
+                    text: self.text.clone(),
+                    blocks: tables,
+                    ..Default::default()
+                }
+                .slack_payload();
+            }
+        }
+        self.slack_payload()
+    }
+
     pub fn slack_payload(&self) -> Option<ComposerMessagePayload> {
         if self.text.trim().is_empty() {
             return None;
         }
 
-        let elements = composer_rich_text_elements(self);
-        let blocks = vec![json!({
-            "type": "rich_text",
-            "elements": elements,
-        })];
+        let blocks = composer_message_blocks(self);
         Some(ComposerMessagePayload {
             fallback_text: serialize_composer_semantics(&self.text, &self.mentions, &self.entities),
             blocks_json: serde_json::to_string(&blocks).ok()?,
@@ -479,9 +508,12 @@ pub fn composer_draft_from_message(
 ) -> Option<(RichComposerDraft, bool)> {
     let blocks_are_editable = match message.blocks.as_ref() {
         None => true,
-        Some(Value::Array(blocks)) => blocks
-            .iter()
-            .all(|block| block.get("type").and_then(Value::as_str) == Some("rich_text")),
+        Some(Value::Array(blocks)) => blocks.iter().all(|block| {
+            matches!(
+                block.get("type").and_then(Value::as_str),
+                Some("rich_text" | "table")
+            )
+        }),
         Some(_) => false,
     };
     if !blocks_are_editable {
@@ -491,7 +523,7 @@ pub fn composer_draft_from_message(
         .document
         .nodes()
         .iter()
-        .all(|node| matches!(node, MessageNode::RichText(_)));
+        .all(|node| matches!(node, MessageNode::RichText(_) | MessageNode::Table(_)));
     if !document_is_editable {
         return None;
     }
@@ -499,10 +531,26 @@ pub fn composer_draft_from_message(
         .document
         .nodes()
         .iter()
-        .any(|node| matches!(node, MessageNode::RichText(_)));
+        .any(|node| matches!(node, MessageNode::RichText(_) | MessageNode::Table(_)));
 
     let mut builder = MessageDraftBuilder::default();
-    for node in message.document.nodes() {
+    for (index, node) in message.document.nodes().iter().enumerate() {
+        if let MessageNode::Table(rows) = node {
+            let settings = message
+                .blocks
+                .as_ref()
+                .and_then(|b| b[index].get("column_settings"));
+            let source = crate::chat_markdown::table_source(rows, settings)?;
+            let start = builder.start_line();
+            builder.draft.text.push_str(&source);
+            builder.position += source.chars().count();
+            builder.draft.blocks.push(ComposerBlockSpan {
+                start,
+                end: builder.position,
+                kind: ComposerBlockKind::Table,
+            });
+            continue;
+        }
         let MessageNode::RichText(nodes) = node else {
             continue;
         };
@@ -753,7 +801,14 @@ pub fn parse_markdown_link(characters: &[char], start: usize) -> Option<RawLinkT
     }
 }
 
-fn composer_rich_text_elements(draft: &RichComposerDraft) -> Vec<Value> {
+fn composer_message_blocks(draft: &RichComposerDraft) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    let mut budget = 10_000;
+    let flush = |elements: &mut Vec<Value>, blocks: &mut Vec<Value>| {
+        if !elements.is_empty() {
+            blocks.push(json!({"type":"rich_text","elements":std::mem::take(elements)}));
+        }
+    };
     let text_length = draft.text.chars().count();
     let lines = composer_lines(&draft.text);
     let mut elements = Vec::new();
@@ -802,33 +857,47 @@ fn composer_rich_text_elements(draft: &RichComposerDraft) -> Vec<Value> {
                     ),
                 }));
             }
-            Some(ComposerBlockKind::Preformatted) => {
-                elements.push(json!({
-                    "type": "rich_text_preformatted",
-                    "elements": composer_inline_elements(
-                        draft,
-                        lines[index].start,
-                        lines[end_index - 1].end,
-                        true,
-                    ),
-                }));
+            Some(ComposerBlockKind::Preformatted | ComposerBlockKind::Table) => {
+                let content = composer_inline_elements(
+                    draft,
+                    lines[index].start,
+                    lines[end_index - 1].end,
+                    true,
+                );
+                let native =
+                    if kind == Some(ComposerBlockKind::Table) && draft.attachments.is_empty() {
+                        content
+                            .first()
+                            .and_then(|v| v["text"].as_str())
+                            .and_then(|text| crate::chat_markdown::native_table(text, &mut budget))
+                    } else {
+                        None
+                    };
+                if let Some(table) = native {
+                    flush(&mut elements, &mut blocks);
+                    blocks.push(table);
+                } else {
+                    elements.push(json!({"type":"rich_text_preformatted","elements":content}));
+                }
             }
             None => {
-                elements.push(json!({
-                    "type": "rich_text_section",
-                    "elements": composer_inline_elements(
-                        draft,
-                        lines[index].start,
-                        lines[end_index - 1].end,
-                        false,
-                    ),
-                }));
+                let content = composer_inline_elements(
+                    draft,
+                    lines[index].start,
+                    lines[end_index - 1].end,
+                    false,
+                );
+                // A trailing newline copied with a table has no text of its own.
+                if !content.is_empty() {
+                    elements.push(json!({"type": "rich_text_section", "elements": content}));
+                }
             }
         }
         index = end_index;
     }
 
-    elements
+    flush(&mut elements, &mut blocks);
+    blocks
 }
 
 fn composer_inline_elements(

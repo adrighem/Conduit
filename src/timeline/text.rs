@@ -813,6 +813,7 @@ pub(crate) enum TextBlock {
     },
     Quote(TextMarkup),
     Normal(TextMarkup),
+    Table(crate::chat_markdown::Rows),
 }
 
 /// Parses `text` into blocks and converts each to markup. Pure in `text`
@@ -823,22 +824,45 @@ fn text_blocks(text: &str, context: &MessageRenderContext) -> Vec<TextBlock> {
     if let Some(names) = emoji_only_names(text, context) {
         return vec![TextBlock::Jumbo(names)];
     }
-    parse_text_segments(text)
-        .into_iter()
-        .filter_map(|segment| match segment {
-            TextSegment::CodeBlock { lang, code } => Some(TextBlock::Code { lang, code }),
+    let mut blocks = Vec::new();
+    for segment in parse_text_segments(text) {
+        match segment {
+            TextSegment::CodeBlock { lang, code } => blocks.push(TextBlock::Code { lang, code }),
             TextSegment::Quote(quote_text) => {
                 let pango = crate::message_markup::mrkdwn_to_pango(&quote_text, context);
-                Some(TextBlock::Quote(TextMarkup::new(format!("<i>{pango}</i>"))))
+                blocks.push(TextBlock::Quote(TextMarkup::new(format!("<i>{pango}</i>"))));
             }
-            TextSegment::Normal(normal_text) => (!normal_text.trim().is_empty()).then(|| {
-                TextBlock::Normal(TextMarkup::new(crate::message_markup::mrkdwn_to_pango(
-                    &normal_text,
-                    context,
-                )))
-            }),
-        })
-        .collect()
+            TextSegment::Normal(text) => {
+                let lines: Vec<_> = text.split('\n').collect();
+                let mut i = 0;
+                let mut normal = Vec::new();
+                let flush = |normal: &mut Vec<String>, blocks: &mut Vec<TextBlock>| {
+                    let text = normal.join("\n");
+                    normal.clear();
+                    if !text.trim().is_empty() {
+                        blocks.push(TextBlock::Normal(TextMarkup::new(
+                            crate::message_markup::mrkdwn_to_pango(&text, context),
+                        )));
+                    }
+                };
+                while i < lines.len() {
+                    if let Some((mut rows, count)) = crate::chat_markdown::table(&lines[i..]) {
+                        flush(&mut normal, &mut blocks);
+                        for cell in rows.iter_mut().flatten() {
+                            *cell = crate::chat_markdown::display(cell);
+                        }
+                        blocks.push(TextBlock::Table(rows));
+                        i += count;
+                    } else {
+                        normal.push(crate::chat_markdown::display(lines[i]));
+                        i += 1;
+                    }
+                }
+                flush(&mut normal, &mut blocks);
+            }
+        }
+    }
+    blocks
 }
 
 /// The context `mrkdwn_to_pango` and `emoji_only_names` read: user names,
@@ -1110,6 +1134,9 @@ pub(crate) fn render_text_content(
 ) {
     for block in cached_text_blocks(text, context).iter() {
         match block {
+            TextBlock::Table(rows) => target_box.append(
+                &crate::timeline_document_widget::table_widget(rows, context, on_action),
+            ),
             TextBlock::Jumbo(names) => target_box.append(&build_jumbo_emoji_row(names, context)),
             TextBlock::Code { lang, code } => {
                 target_box.append(&build_code_block_widget(code, lang.as_deref()));
