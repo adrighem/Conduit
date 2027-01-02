@@ -4323,7 +4323,7 @@ async fn run_authentication<F>(
     let _execution_permit = limits.acquire(RuntimeTaskLane::Interactive).await;
     let result = future.await;
     match result {
-        Ok((token, api, auth)) => {
+        Ok((token, mut api, auth)) => {
             let (huddles, huddle_receiver) = huddle_actor_channel();
             let session_is_active = || {
                 state_for_task
@@ -4368,6 +4368,22 @@ async fn run_authentication<F>(
                     }
                 }
             }
+            let state = Arc::downgrade(state_for_task);
+            let session = identity.session;
+            api.enable_renewal(token, move |updated| {
+                let _keyring = lock_keyring();
+                if let Some(state) = state.upgrade() {
+                    let active = state
+                        .lock()
+                        .expect("runtime state lock poisoned")
+                        .active_session
+                        == session;
+                    if active {
+                        TokenStore.save(updated)?;
+                    }
+                }
+                Ok(())
+            });
             let connection = {
                 let mut runtime_state = state_for_task.lock().expect("runtime state lock poisoned");
                 if runtime_state.active_session != identity.session {
