@@ -1,0 +1,74 @@
+{
+  "display_information": {
+    "name": "Conduit Desktop"
+  },
+  "oauth_config": {
+    "redirect_urls": [
+      "http://127.0.0.1:8934/callback"
+    ],
+    "scopes": {
+      "user": [
+        "channels:read",
+        "channels:history",
+        "channels:write",
+        "groups:read",
+        "groups:history",
+        "groups:write",
+        "im:read",
+        "im:history",
+        "im:write",
+        "mpim:read",
+        "mpim:history",
+        "mpim:write",
+        "team:read",
+        "users:read",
+        "users:read.email",
+        "users.profile:read",
+        "users.profile:write",
+        "usergroups:read",
+        "emoji:read",
+        "chat:write",
+        "search:read",
+        "stars:read",
+        "stars:write",
+        "reactions:read",
+        "reactions:write",
+        "files:read",
+        "files:write"
+      ]
+    },
+    "pkce_enabled": true
+  },
+  "settings": {
+    "socket_mode_enabled": true,
+    "event_subscriptions": {
+      "user_events": [
+        "message.channels",
+        "message.groups",
+        "message.im",
+        "message.mpim",
+        "reaction_added",
+        "reaction_removed",
+        "user_change",
+        "user_huddle_changed",
+        "channel_archive",
+        "channel_created",
+        "channel_deleted",
+        "channel_left",
+        "channel_rename",
+        "channel_unarchive",
+        "group_archive",
+        "group_left",
+        "group_rename",
+        "group_unarchive",
+        "im_created",
+        "member_joined_channel",
+        "member_left_channel",
+        "file_change",
+        "file_deleted"
+      ]
+    },
+    "org_deploy_enabled": false,
+    "token_rotation_enabled": false
+  }
+}
