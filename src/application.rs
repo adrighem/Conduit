@@ -1163,6 +1163,21 @@ impl ConduitApplication {
             .title("Preferences")
             .icon_name("view-list-symbolic")
             .build();
+        let reading = adw::PreferencesGroup::builder()
+            .title(gettext("Reading"))
+            .build();
+        let newest = adw::SwitchRow::builder()
+            .title(gettext("Newest messages first"))
+            .subtitle(gettext(
+                "Move channels and chats with new messages to the top of each sidebar section.",
+            ))
+            .build();
+        settings
+            .bind(config::NEWEST_MESSAGES_FIRST, &newest, "active")
+            .build();
+        reading.add(&newest);
+
+        page.add(&reading);
         page.add(&notifications_group);
         page.add(&realtime_group);
         page.add(&account_group);

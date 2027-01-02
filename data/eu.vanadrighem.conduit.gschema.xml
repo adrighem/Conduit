@@ -61,5 +61,9 @@
 			<summary>Main window maximized state</summary>
 			<description>Whether the main window was maximized when Conduit last closed.</description>
 		</key>
+	<key name="newest-messages-first" type="b">
+			<default>true</default>
+			<summary>Sort each sidebar section by most recent message</summary>
+		</key>
 	</schema>
 </schemalist>
