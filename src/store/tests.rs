@@ -33,7 +33,7 @@ fn store_errors_preserve_database_sources() {
     ));
 }
 
-fn temp_cache_dir(name: &str) -> PathBuf {
+pub(super) fn temp_cache_dir(name: &str) -> PathBuf {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time before Unix epoch")
@@ -4162,4 +4162,102 @@ fn activity_items_persist_replace_and_reload_without_unread_state() {
     });
 
     let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn bundled_sqlcipher_matches_the_sqlite_upgrade() {
+    let conn = Connection::open_in_memory().unwrap();
+    let cipher: String = conn
+        .query_row("PRAGMA cipher_version", [], |row| row.get(0))
+        .unwrap();
+    eprintln!("SQLCipher {cipher}, SQLite {}", rusqlite::version());
+    assert!(rusqlite::version_number() >= 3_055_000);
+    assert!(!cipher.is_empty());
+}
+
+#[test]
+fn encrypted_history_round_trips_and_rebuilds_corrupt_data() {
+    let root = temp_cache_dir("encrypted");
+    let directory = root.join(crate::config::ENCRYPTED_STATE);
+    std::fs::create_dir_all(root.join("state")).unwrap();
+    let original = database_path(&root.join("state"));
+    std::fs::write(&original, b"original").unwrap();
+    let path = database_path(&directory);
+    let sample = "synthetic history marker 284716";
+    assert!(matches!(
+        encryption::reader_key(&directory),
+        Err(StoreError::HistoryLocked)
+    ));
+    encryption::KEY.set(Some([42; 32])).unwrap();
+    let store = WorkspaceStore::new(directory.clone(), "T123:U123");
+    runtime().block_on(async {
+        store
+            .store_conversations(&[SlackConversation {
+                id: "C1".into(),
+                name: Some("example".into()),
+                is_channel: Some(true),
+                ..Default::default()
+            }])
+            .await
+            .unwrap();
+        store.ensure_workspace_identity().await.unwrap();
+        store
+            .store_history(
+                "C1",
+                &[SlackMessage {
+                    ts: "1.0".into(),
+                    text: Some(sample.into()),
+                    ..Default::default()
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.load_history("C1").await.unwrap().unwrap()[0]
+                .text
+                .as_deref(),
+            Some(sample)
+        );
+    });
+    let state = load_active_search_state(&directory).unwrap().unwrap();
+    assert_eq!(state.conversations[0].id, "C1");
+    for file in [path.clone(), sqlite_sidecar_path(&path, "-wal")] {
+        let data = std::fs::read(file).unwrap();
+        assert!(!data
+            .windows(sample.len())
+            .any(|bytes| bytes == sample.as_bytes()));
+    }
+    drop(store);
+    let wrong = Connection::open(&path).unwrap();
+    assert_eq!(
+        encryption::unlock(&wrong, &[7; 32]).unwrap_err().category(),
+        StoreErrorCategory::CorruptData
+    );
+    drop(wrong);
+    let reopened = WorkspaceStore::new(directory.clone(), "T123:U123");
+    let history = runtime()
+        .block_on(reopened.load_history("C1"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(history[0].text.as_deref(), Some(sample));
+    assert_eq!(std::fs::read(original).unwrap(), b"original");
+    drop(reopened);
+
+    // Independent directory so no store worker holds this test cache open.
+    let broken = root.join("broken").join(crate::config::ENCRYPTED_STATE);
+    std::fs::create_dir_all(&broken).unwrap();
+    let db = database_path(&broken);
+    std::fs::write(&db, vec![0x55; 4096]).unwrap();
+    let rebuilt = open_database(&broken).unwrap();
+    validate_schema_v2(&rebuilt).unwrap();
+    rebuilt
+        .execute_batch("DROP TABLE sync_metadata; CREATE TABLE sync_metadata(bad TEXT);")
+        .unwrap();
+    drop(rebuilt);
+    validate_schema_v2(&open_database(&broken).unwrap()).unwrap();
+    assert!(Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+        .is_err());
+    std::fs::remove_dir_all(root).unwrap();
 }

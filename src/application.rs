@@ -56,6 +56,59 @@ struct RealtimePreferencePresentation {
     show_app_token_row: bool,
 }
 
+/// Keeps `dialog` open while `row` holds an app token that was not applied,
+/// and asks whether to save or discard it when the user closes the dialog.
+fn guard_unsaved_app_token(dialog: &adw::PreferencesDialog, row: &adw::PasswordEntryRow) {
+    let weak_dialog = dialog.downgrade();
+    row.connect_changed(move |row| {
+        if let Some(dialog) = weak_dialog.upgrade() {
+            dialog.set_can_close(row.text().trim().is_empty());
+        }
+    });
+    let weak_row = row.downgrade();
+    dialog.connect_close_attempt(move |dialog| {
+        let alert = adw::AlertDialog::builder()
+            .heading(gettext("Save app token?"))
+            .body(gettext(
+                "The Socket Mode app token you entered has not been saved.",
+            ))
+            .default_response("save")
+            .close_response("cancel")
+            .build();
+        alert.add_response("cancel", &gettext("Cancel"));
+        alert.add_response("discard", &gettext("Discard"));
+        alert.add_response("save", &gettext("Save"));
+        alert.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        alert.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        let weak_dialog = dialog.downgrade();
+        let weak_row = weak_row.clone();
+        alert.connect_response(None, move |_, response| {
+            if let (Some(dialog), Some(row)) = (weak_dialog.upgrade(), weak_row.upgrade()) {
+                resolve_unsaved_app_token(response, &dialog, &row);
+            }
+        });
+        alert.present(Some(dialog));
+    });
+}
+
+/// Acts on the answer to the unsaved app token question. Saving goes through
+/// the row's own apply handler, which clears the row only when the keyring
+/// accepted the token, so a failed save keeps the dialog open.
+fn resolve_unsaved_app_token(
+    response: &str,
+    dialog: &adw::PreferencesDialog,
+    row: &adw::PasswordEntryRow,
+) {
+    match response {
+        "discard" => row.set_text(""),
+        "save" => row.emit_by_name::<()>("apply", &[]),
+        _ => return,
+    }
+    if row.text().trim().is_empty() {
+        dialog.close();
+    }
+}
+
 fn realtime_preference_presentation(status: RealtimeStatus) -> RealtimePreferencePresentation {
     let browser_session = status.transport == Some(RealtimeTransport::BrowserSession);
     let (subtitle, status_label, icon_name, status_css_class) = match status.phase {
@@ -883,7 +936,15 @@ impl ConduitApplication {
             glib::Char::from(b'\0'),
             glib::OptionFlags::NONE,
             glib::OptionArg::None,
-            "Use lower-memory rendering and allocator settings on startup",
+            "Enable low-memory mode for this launch",
+            None,
+        );
+        self.add_main_option(
+            "no-low-memory",
+            glib::Char::from(b'\0'),
+            glib::OptionFlags::NONE,
+            glib::OptionArg::None,
+            "Disable low-memory mode for this launch",
             None,
         );
     }
@@ -1109,6 +1170,31 @@ impl ConduitApplication {
         let dialog = adw::PreferencesDialog::builder()
             .title("Preferences")
             .build();
+        let marker = config::low_memory_marker();
+        let memory_group = adw::PreferencesGroup::builder()
+            .title(gettext("Memory"))
+            .build();
+        let memory = adw::SwitchRow::builder()
+            .title(gettext("Low-memory mode"))
+            .subtitle(gettext(
+                "Uses smaller caches and may slow scrolling. Takes effect on the next start.",
+            ))
+            .active(marker.is_file())
+            .build();
+        let weak_dialog = dialog.downgrade();
+        memory.connect_active_notify(move |row| {
+            if row.is_active() == marker.is_file() {
+                return;
+            }
+            if let Err(error) = config::save_low_memory(&marker, row.is_active()) {
+                row.set_active(marker.is_file());
+                if let Some(dialog) = weak_dialog.upgrade() {
+                    dialog.add_toast(adw::Toast::new(&error.to_string()));
+                }
+            }
+        });
+        memory_group.add(&memory);
+        page.add(&memory_group);
         let realtime_group_for_status = realtime_group.clone();
         let realtime_status_row_for_status = realtime_status_row.clone();
         let realtime_status_label_for_status = realtime_status_label.clone();
@@ -1158,11 +1244,13 @@ impl ConduitApplication {
                 Err(error) => dialog.add_toast(adw::Toast::new(&error.to_string())),
             }
         });
+        guard_unsaved_app_token(&dialog, &realtime_row);
         let weak_dialog = dialog.downgrade();
         let weak_window = window.downgrade();
         sign_out_button.connect_clicked(move |_| {
             if let Some(dialog) = weak_dialog.upgrade() {
-                dialog.close();
+                // Signing out discards an app token that was not applied.
+                dialog.force_close();
             }
             if let Some(window) = weak_window.upgrade() {
                 let _ = gtk::prelude::WidgetExt::activate_action(&window, "win.sign-out", None);
@@ -1371,5 +1459,113 @@ mod tests {
             command_line_slack_uris(arguments).len(),
             MAX_EXTERNAL_SLACK_URIS
         );
+    }
+
+    mod graphical {
+        use super::*;
+        use crate::timeline::tests::{pump, run_gtk_test, wait_for};
+
+        /// A token row guarded like the one in Preferences. Its apply handler
+        /// stands in for the keyring: it clears the row when the save works.
+        fn guarded_token_row(save_works: bool) -> (adw::PreferencesDialog, adw::PasswordEntryRow) {
+            let _ = adw::init();
+            let window = gtk::Window::new();
+            window.present();
+            let dialog = adw::PreferencesDialog::new();
+            let row = adw::PasswordEntryRow::builder()
+                .show_apply_button(true)
+                .build();
+            row.connect_apply(move |row| {
+                if save_works {
+                    row.set_text("");
+                }
+            });
+            guard_unsaved_app_token(&dialog, &row);
+            dialog.present(Some(&window));
+            pump(100);
+            (dialog, row)
+        }
+
+        #[test]
+        fn preferences_close_only_without_an_unsaved_app_token() {
+            run_gtk_test(|| {
+                let (dialog, row) = guarded_token_row(true);
+                assert!(dialog.can_close());
+                row.set_text("xapp-1-unsaved");
+                assert!(!dialog.can_close());
+                row.set_text("  ");
+                assert!(dialog.can_close());
+                row.set_text("");
+                assert!(dialog.can_close());
+            });
+        }
+
+        #[test]
+        fn closing_preferences_with_an_unsaved_app_token_asks_first() {
+            run_gtk_test(|| {
+                let (dialog, row) = guarded_token_row(true);
+
+                fn find_alert(widget: &gtk::Widget) -> Option<adw::AlertDialog> {
+                    if let Some(alert) = widget.downcast_ref::<adw::AlertDialog>() {
+                        return Some(alert.clone());
+                    }
+                    let mut child = widget.first_child();
+                    while let Some(widget) = child {
+                        if let Some(alert) = find_alert(&widget) {
+                            return Some(alert);
+                        }
+                        child = widget.next_sibling();
+                    }
+                    None
+                }
+                // A dialog on a plain window is a window of its own.
+                let alert = || {
+                    gtk::Window::list_toplevels()
+                        .into_iter()
+                        .filter_map(|toplevel| toplevel.downcast::<gtk::Widget>().ok())
+                        .find_map(|toplevel| find_alert(&toplevel))
+                };
+
+                row.set_text("xapp-1-unsaved");
+                dialog.close();
+                wait_for(2000, "the save question", String::new, || alert().is_some());
+                assert!(dialog.is_mapped());
+
+                let question = alert().expect("save question");
+                question.emit_by_name::<()>("response", &[&"discard"]);
+                wait_for(2000, "preferences to close", String::new, || {
+                    !dialog.is_mapped()
+                });
+                assert_eq!(row.text(), "");
+            });
+        }
+
+        #[test]
+        fn unsaved_app_token_answers_save_discard_or_keep_editing() {
+            run_gtk_test(|| {
+                let (dialog, row) = guarded_token_row(true);
+                row.set_text("xapp-1-unsaved");
+                resolve_unsaved_app_token("cancel", &dialog, &row);
+                assert_eq!(row.text(), "xapp-1-unsaved");
+                assert!(!dialog.can_close());
+
+                resolve_unsaved_app_token("discard", &dialog, &row);
+                assert_eq!(row.text(), "");
+                assert!(dialog.can_close());
+
+                let (dialog, row) = guarded_token_row(true);
+                row.set_text("xapp-1-unsaved");
+                resolve_unsaved_app_token("save", &dialog, &row);
+                assert_eq!(row.text(), "");
+                assert!(dialog.can_close());
+
+                // A save the keyring refused keeps the token and the dialog.
+                let (dialog, row) = guarded_token_row(false);
+                row.set_text("xapp-1-unsaved");
+                resolve_unsaved_app_token("save", &dialog, &row);
+                assert_eq!(row.text(), "xapp-1-unsaved");
+                assert!(!dialog.can_close());
+            });
+        }
     }
 }

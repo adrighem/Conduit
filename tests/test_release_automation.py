@@ -636,12 +636,23 @@ def test_release_and_flathub_flatpak_manifests_are_hardened() -> None:
     assert release_normalized == flathub_normalized
 
 
+# Temporary upstream binding patch for SQLCipher 4.22. Only this package
+# may come from Git, pinned to the same full revision in Cargo and Flatpak.
+RUSQLITE_URL = "https://github.com/rusqlite/rusqlite"
+
+
 def expected_crates_from_lockfile(lockfile_toml: str) -> dict[str, str]:
     lockfile = tomllib.loads(lockfile_toml)
     expected: dict[str, str] = {}
     for package in lockfile["package"]:
         source = package.get("source")
         if source is None:
+            continue
+        if package["name"] == "libsqlite3-sys" and source.startswith("git+"):
+            revision = source.split("#")[-1]
+            assert re.fullmatch(r"[0-9a-f]{40}", revision)
+            assert source == f"git+{RUSQLITE_URL}?rev={revision}#{revision}"
+            expected[RUSQLITE_URL] = revision
             continue
         assert source == "registry+https://github.com/rust-lang/crates.io-index", (
             f"unexpected non-crates.io dependency source for {package['name']}: {source}"
@@ -657,10 +668,15 @@ def expected_crates_from_lockfile(lockfile_toml: str) -> dict[str, str]:
 def parse_and_validate_cargo_sources(sources_path: str) -> dict[str, str]:
     sources = json.loads(read(sources_path))
     archives: dict[str, str] = {}
-    archive_dests: dict[str, str] = {}
-    checksum_dests: dict[str, str] = {}
+    archive_dests: dict[str, str | None] = {}
+    checksum_dests: dict[str, str | None] = {}
     for source in sources:
-        if source.get("type") == "archive":
+        if source.get("type") == "git":
+            assert source["url"] == RUSQLITE_URL and RUSQLITE_URL not in archives
+            archives[RUSQLITE_URL] = source["commit"]
+            # Git packages use a null package checksum in Cargo's vendor tree.
+            archive_dests["cargo/vendor/libsqlite3-sys"] = None
+        elif source.get("type") == "archive":
             url = source["url"]
             dest = source["dest"]
             sha256 = source["sha256"]
@@ -683,11 +699,15 @@ def parse_and_validate_cargo_sources(sources_path: str) -> dict[str, str]:
     assert archive_dests == checksum_dests, (
         f"mismatched .cargo-checksum.json entries in {sources_path}"
     )
-    assert any(
-        source.get("dest-filename") == "config"
-        and 'replace-with = "vendored-sources"' in source.get("contents", "")
-        for source in sources
-    )
+    config = next(s for s in sources if s.get("dest-filename") == "config")
+    replacements = tomllib.loads(config["contents"])["source"]
+    assert replacements["crates-io"]["replace-with"] == "vendored-sources"
+    if RUSQLITE_URL in archives:
+        assert replacements[RUSQLITE_URL] == {
+            "git": RUSQLITE_URL,
+            "rev": archives[RUSQLITE_URL],
+            "replace-with": "vendored-sources",
+        }
     return archives
 
 

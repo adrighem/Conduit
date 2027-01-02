@@ -17,6 +17,8 @@ TARGET = "x86_64-unknown-linux-gnu"
 
 # -sys crate -> (pkg-config module, Debian/Ubuntu package, Fedora package).
 SYSTEM_LIBRARIES: dict[str, tuple[str, str, str]] = {
+    # Bundled SQLCipher links the system OpenSSL library.
+    "libsqlite3-sys": ("openssl", "libssl-dev", "openssl-devel"),
     "gtk4-sys": ("gtk4", "libgtk-4-dev", "gtk4-devel"),
     "libadwaita-sys": ("libadwaita-1", "libadwaita-1-dev", "libadwaita-devel"),
     "libdbus-sys": ("dbus-1", "libdbus-1-dev", "dbus-devel"),
@@ -41,7 +43,6 @@ COVERED_SYS_CRATES = frozenset(
         "gobject-sys",
         "graphene-sys",
         "gsk4-sys",
-        "libsqlite3-sys",
         "linux-raw-sys",
         "pango-sys",
     }

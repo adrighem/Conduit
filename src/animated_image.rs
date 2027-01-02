@@ -36,6 +36,8 @@ const MAX_DECODED_PIXELS: u64 = 8192 * 8192;
 /// Most bytes the frames kept for replay may take, over all players. A player
 /// that would pass it scales every frame as it comes instead.
 const MAX_LOOP_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// The same budget in low-memory mode.
+const COMPACT_LOOP_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 thread_local! {
     static PLAYERS: RefCell<HashMap<(PathBuf, i32), glib::WeakRef<AnimatedImage>>> =
@@ -191,7 +193,10 @@ impl AnimatedImage {
                     self.forget_loop();
                     return;
                 };
-                if index.is_some() {
+                // Only the next frame in order is kept: after
+                // `release_loop` the loop is kept again from its first frame.
+                let next_kept = imp.loop_cache.borrow().len();
+                if index == Some(next_kept) {
                     self.keep_for_loop(&texture);
                 }
                 texture
@@ -221,7 +226,12 @@ impl AnimatedImage {
         let imp = self.imp();
         let bytes = texture_bytes(texture);
         let total = LOOP_CACHE_BYTES.with(Cell::get);
-        if total.saturating_add(bytes) > MAX_LOOP_CACHE_BYTES {
+        let limit = if crate::heap::compact() {
+            COMPACT_LOOP_CACHE_BYTES
+        } else {
+            MAX_LOOP_CACHE_BYTES
+        };
+        if total.saturating_add(bytes) > limit {
             self.forget_loop();
             return;
         }
@@ -233,8 +243,14 @@ impl AnimatedImage {
     /// Stops replaying and frees the kept frames: from then on every frame
     /// is scaled as it comes.
     fn forget_loop(&self) {
+        self.imp().loop_frames.set(0);
+        self.release_loop();
+    }
+
+    /// Frees the kept frames without giving up on replaying: the loop is
+    /// kept again, one scale per frame, from the next time it starts over.
+    fn release_loop(&self) {
         let imp = self.imp();
-        imp.loop_frames.set(0);
         imp.loop_cache.borrow_mut().clear();
         let bytes = imp.loop_bytes.replace(0);
         LOOP_CACHE_BYTES.with(|cached| cached.set(cached.get().saturating_sub(bytes)));
@@ -404,6 +420,21 @@ pub(crate) fn remember_static(path: &Path) {
         }
         files.insert(path.to_path_buf());
     });
+}
+
+pub(crate) fn release_unmapped_frames() {
+    let players = PLAYERS.with(|players| {
+        players
+            .borrow()
+            .values()
+            .filter_map(glib::WeakRef::upgrade)
+            .collect::<Vec<_>>()
+    });
+    for player in players {
+        if player.imp().mapped_viewers.get() == 0 {
+            player.release_loop();
+        }
+    }
 }
 
 /// Forgets which files were found to be static, e.g. on workspace sign-out.
@@ -773,6 +804,36 @@ pub(crate) mod tests {
                 });
                 std::fs::remove_file(path).ok();
                 assert_eq!(renders, 2, "each frame of the loop is scaled once");
+            });
+        }
+
+        #[test]
+        fn perf_guard_released_loop_is_kept_again_and_renders_each_frame_once() {
+            crate::timeline_message_widget::tests::run_gtk_test(|| {
+                let path = write_temp("released-loop.gif", ANIMATED_GIF);
+                let animation =
+                    gdk_pixbuf::PixbufAnimation::from_file(&path).expect("animation loads");
+                let budget = LOOP_CACHE_BYTES.with(Cell::get);
+                let player = player(&path, 64, &animation, Some(2))
+                    .downcast::<AnimatedImage>()
+                    .expect("an animated player");
+                assert_eq!(LOOP_CACHE_BYTES.with(Cell::get), budget + 4);
+
+                // No viewer is mapped, so an idle reclaim frees the kept frame.
+                release_unmapped_frames();
+                assert_eq!(LOOP_CACHE_BYTES.with(Cell::get), budget);
+
+                let renders = frame_renders_during(|| {
+                    for _ in 0..9 {
+                        player.step_frame();
+                    }
+                });
+                // Frame 1 comes first and is only shown; the loop is then
+                // kept again from frame 0 and replayed.
+                assert_eq!(renders, 3, "a released loop is scaled once more");
+                assert_eq!(LOOP_CACHE_BYTES.with(Cell::get), budget + 2 * 4);
+                drop(player);
+                std::fs::remove_file(path).ok();
             });
         }
 

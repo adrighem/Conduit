@@ -3446,7 +3446,7 @@ fn composer_is_a_card_with_auto_height_and_no_resize_handle() {
 }
 
 #[test]
-fn submit_composer_guards_against_unsupported_slash_commands() {
+fn submit_composer_validates_slash_commands_before_posting() {
     let source = include_str!("../window.rs");
     let submit = source
         .split_once("fn submit_composer")
@@ -3462,7 +3462,6 @@ fn submit_composer_guards_against_unsupported_slash_commands() {
         .expect("message posting should check runtime admission");
 
     assert!(slash_check < post_admission);
-    assert!(submit.contains("Unsupported slash command: /"));
 }
 
 #[test]
@@ -4424,7 +4423,7 @@ pub(super) mod graphical {
     use super::*;
     use crate::timeline::cache::decode;
     use crate::timeline::tests::{
-        run_gtk_test, save_test_image, wait_for, ManualDecodes, TempTestDir,
+        pump_until, run_gtk_test, save_test_image, wait_for, ManualDecodes, TempTestDir,
     };
 
     /// Runs `ViewerImage::load` with a recorder for its outcomes.
@@ -5888,5 +5887,547 @@ pub(super) mod graphical {
             window.destroy();
             pump(20);
         });
+    }
+
+    #[test]
+    fn window_controls_stay_visible_with_the_thread_pane_open() {
+        run_gtk_test(|| {
+            let window = reply_test_window();
+            let split = window.imp().thread_split.get();
+            let shown_controls = || {
+                widget_tree(&window)
+                    .into_iter()
+                    .filter_map(|widget| widget.downcast::<gtk::WindowControls>().ok())
+                    .filter(|controls| controls.is_mapped() && !controls.is_empty())
+                    .collect::<Vec<_>>()
+            };
+            let in_thread_pane = |controls: &gtk::WindowControls| {
+                split
+                    .sidebar()
+                    .is_some_and(|pane| controls.is_ancestor(&pane))
+            };
+
+            let observed = || {
+                shown_controls()
+                    .iter()
+                    .map(|controls| {
+                        format!(
+                            "{:?} in thread pane: {}",
+                            controls.side(),
+                            in_thread_pane(controls)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let only_in = |thread_pane: bool| {
+                let shown = shown_controls();
+                shown.len() == 1 && in_thread_pane(&shown[0]) == thread_pane
+            };
+
+            wait_for(
+                2000,
+                "controls in the conversation header",
+                observed,
+                || only_in(false),
+            );
+
+            // The thread pane takes the window edge, so its header bar has to
+            // show the controls the conversation header bar gives up.
+            window.open_thread("C1", "1.0");
+            wait_for(2000, "controls in the thread header", observed, || {
+                only_in(true)
+            });
+
+            split.set_show_sidebar(false);
+            wait_for(
+                2000,
+                "controls back in the conversation header",
+                observed,
+                || only_in(false),
+            );
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn hover_bar_leaves_the_text_of_a_message_with_an_author_line_readable() {
+        run_gtk_test(|| {
+            let window = reply_test_window();
+            window.set_default_size(1300, 700);
+            window.open_thread("C1", "1.0");
+            // Newest first: the second reply follows the first without an
+            // author line.
+            let replies = ["follow-up reply", "first reply"]
+                .iter()
+                .zip(["3.0", "2.0"]);
+            let replies = replies
+                .map(|(text, ts)| {
+                    Arc::new(SlackMessage {
+                        subtype: None,
+                        text: Some(text.to_string()),
+                        ..reply_test_message(ts, Some("1.0"))
+                    })
+                })
+                .collect::<Vec<_>>();
+            window.populate_thread(
+                "C1",
+                "1.0",
+                Arc::new(replies),
+                TimelineScrollBehavior::StickToBottom,
+            );
+            let pane = window.imp().thread_pane.get();
+            let text_label = |needle: &str| {
+                widget_tree(&pane)
+                    .into_iter()
+                    .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+                    .find(|label| label.is_mapped() && label.height() > 0 && label.text() == needle)
+            };
+            let bounds = |widget: &gtk::Widget| {
+                let bounds = widget.compute_bounds(&pane).expect("bounds in the pane");
+                (bounds.y(), bounds.y() + bounds.height())
+            };
+            let hover_bar = || {
+                widget_tree(&pane).into_iter().find(|widget| {
+                    widget.has_css_class("card") && widget.is_mapped() && widget.height() > 0
+                })
+            };
+            // Hovers the row of `needle` and returns the bar's top and bottom.
+            let hover = |needle: &'static str| {
+                wait_for(2000, "the reply text", String::new, || {
+                    text_label(needle).is_some()
+                });
+                let label = text_label(needle).expect("reply text");
+                let mut row = label.parent();
+                while let Some(widget) = row.clone() {
+                    for motion in controllers::<gtk::EventControllerMotion>(&widget) {
+                        motion.emit_by_name::<()>("enter", &[&1.0_f64, &1.0_f64]);
+                    }
+                    if widget == *pane.upcast_ref::<gtk::Widget>() {
+                        break;
+                    }
+                    row = widget.parent();
+                }
+                let text_top = bounds(label.upcast_ref()).0;
+                wait_for(2000, "the hover bar", String::new, || {
+                    hover_bar().is_some_and(|bar| (bounds(&bar).0 - text_top).abs() < 60.0)
+                });
+                bounds(&hover_bar().expect("hover bar"))
+            };
+
+            let (_, bar_bottom) = hover("first reply");
+            let (first_top, first_bottom) =
+                bounds(text_label("first reply").expect("text").upcast_ref());
+            // The bar ends where the text starts with the default font. Other
+            // fonts shift that by a few pixels, so allow a quarter of a line.
+            assert!(
+                bar_bottom - first_top <= (first_bottom - first_top) / 4.0,
+                "the bar ends at {bar_bottom}, the text spans {first_top} to {first_bottom}"
+            );
+
+            // The thread pane is narrow, so the bar offers "Add reaction..."
+            // without the recent reactions.
+            let bar = hover_bar().expect("hover bar");
+            let shown = |class: &str| {
+                widget_tree(&bar)
+                    .into_iter()
+                    .filter(|widget| widget.has_css_class(class) && widget.is_mapped())
+                    .count()
+            };
+            assert!(pane.width() < crate::timeline::quick_actions::QUICK_BAR_COMPACT_BELOW);
+            assert_eq!(shown("quick-reaction"), 0);
+            assert!(widget_tree(&bar).into_iter().any(|widget| {
+                widget.is_mapped() && widget.tooltip_text().as_deref() == Some("Add reaction...")
+            }));
+            crate::timeline::quick_actions::set_quick_bar_compact(
+                bar.downcast_ref().expect("bar box"),
+                false,
+            );
+            wait_for(2000, "the recent reactions", String::new, || {
+                shown("quick-reaction") > 0
+            });
+
+            // Without an author line the bar has to cover the first line, but
+            // it stays clear of the message above.
+            let (bar_top, _) = hover("follow-up reply");
+            assert!(
+                bar_top >= first_bottom - 2.0,
+                "the bar starts at {bar_top}, the text above ends at {first_bottom}"
+            );
+            window.destroy();
+        });
+    }
+
+    fn reply_test_window() -> ConduitWindow {
+        let window = crate::window::media_popout::tests::graphical::test_window();
+        // Drafts and posts are scoped to a workspace.
+        window.imp().workspace_id.replace(Some("T1".to_string()));
+        let conversations = [("C1", "planning"), ("C2", "random")].map(|(id, name)| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": name, "is_channel": true,
+            }))
+            .expect("test conversation")
+        });
+        window.populate_conversations(conversations.into());
+        window
+    }
+
+    fn reply_test_message(ts: &str, thread_ts: Option<&str>) -> SlackMessage {
+        SlackMessage {
+            ts: ts.to_string(),
+            thread_ts: thread_ts.map(str::to_string),
+            subtype: thread_ts.map(|_| "thread_broadcast".to_string()),
+            user: Some("UOTHER".to_string()),
+            text: Some(format!("message {ts}")),
+            ..Default::default()
+        }
+    }
+
+    fn target(channel_id: &str, ts: &str) -> Option<(String, String)> {
+        Some((channel_id.to_string(), ts.to_string()))
+    }
+
+    fn has_focus(window: &ConduitWindow, widget: &impl IsA<gtk::Widget>) -> bool {
+        gtk::prelude::GtkWindowExt::focus(window)
+            .is_some_and(|focus| &focus == widget.upcast_ref() || focus.is_ancestor(widget))
+    }
+
+    /// `root` and every widget below it.
+    fn widget_tree(root: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
+        let mut found = vec![root.clone().upcast::<gtk::Widget>()];
+        let mut index = 0;
+        while index < found.len() {
+            let mut child = found[index].first_child();
+            while let Some(widget) = child {
+                child = widget.next_sibling();
+                found.push(widget);
+            }
+            index += 1;
+        }
+        found
+    }
+
+    fn controllers<T: IsA<glib::Object>>(widget: &impl IsA<gtk::Widget>) -> Vec<T> {
+        let controllers = widget.as_ref().observe_controllers();
+        (0..controllers.n_items())
+            .filter_map(|index| controllers.item(index).and_downcast::<T>())
+            .collect()
+    }
+
+    /// Runs the window's bubble-phase key handlers. GTK 4 has no public way to
+    /// build a key event, so this covers where the focus goes, not the
+    /// forwarding of the character itself.
+    fn type_key(window: &ConduitWindow, key: gtk::gdk::Key, state: gtk::gdk::ModifierType) {
+        for keys in controllers::<gtk::EventControllerKey>(window) {
+            if keys.propagation_phase() == gtk::PropagationPhase::Bubble {
+                let key = glib::translate::IntoGlib::into_glib(key);
+                keys.emit_by_name::<bool>("key-pressed", &[&key, &0_u32, &state]);
+            }
+        }
+    }
+
+    #[test]
+    fn any_slash_command_goes_to_slack_and_a_leading_space_posts_it_as_text() {
+        run_gtk_test(|| {
+            let window = reply_test_window();
+            window.select_conversation("C1", "#planning");
+            let imp = window.imp();
+            let take = || {
+                imp.test_runtime
+                    .borrow()
+                    .as_ref()
+                    .expect("inert test runtime")
+                    .take_interactive_commands()
+            };
+            take();
+
+            // A command Conduit has never heard of runs as typed.
+            imp.message_entry.buffer().set_text("/standup now");
+            window.post_current_message();
+            let commands = take();
+            assert!(
+                matches!(
+                    commands.as_slice(),
+                    [RuntimeCommand::ExecuteSlashCommand { channel_id, command, text, thread_ts: None }]
+                        if channel_id == "C1" && command == "/standup" && text == "now"
+                ),
+                "{commands:?}"
+            );
+
+            // Slack refuses it: nothing is posted, the draft stays, and the
+            // status line says how to send the line as text.
+            let refusal =
+                RuntimeFailure::from_error(&anyhow::Error::new(crate::slack::SlackError::Api {
+                    method: "chat.command".to_string(),
+                    code: "missing_scope".to_string(),
+                }));
+            window.handle_runtime_error(&commands[0].operation_context(), &refusal);
+            assert!(take().is_empty());
+            assert_eq!(text_view_text(&imp.message_entry), "/standup now");
+            assert!(imp.send_button.is_sensitive());
+            let status = imp.message_status_label.label();
+            assert!(status.contains("missing_scope"), "{status}");
+            assert!(status.contains("Start with a space"), "{status}");
+
+            // Following the hint posts the words and runs nothing.
+            imp.message_entry.buffer().set_text(" /standup now");
+            window.post_current_message();
+            let commands = take();
+            assert!(
+                matches!(
+                    commands.as_slice(),
+                    [RuntimeCommand::PostMessage { channel_id, text, thread_ts: None, .. }]
+                        if channel_id == "C1" && text.trim() == "/standup now"
+                ),
+                "{commands:?}"
+            );
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn reply_to_a_thread_opened_from_the_threads_view_posts_to_that_thread() {
+        run_gtk_test(|| {
+            let window = reply_test_window();
+            window.show_threads();
+            assert_eq!(window.visible_channel_id(), None);
+            window.handle_secondary_action(crate::secondary_views::SecondaryAction::OpenThread {
+                channel_id: "C2".to_string(),
+                thread_ts: "5.0".to_string(),
+            });
+            assert_eq!(window.selected_thread_target(), target("C2", "5.0"));
+
+            window.set_composer_canonical_text(ComposerTarget::Thread, "my reply");
+            window.save_current_drafts();
+            let key = window.draft_key("C2", Some("5.0")).expect("draft key");
+            assert_eq!(
+                window.composer_draft_key(ComposerTarget::Thread).as_ref(),
+                Some(&key)
+            );
+            assert!(window.imp().drafts.borrow().get(&key).is_some());
+
+            window.post_thread_reply();
+            let posts = window
+                .imp()
+                .test_runtime
+                .borrow()
+                .as_ref()
+                .expect("inert test runtime")
+                .take_interactive_commands()
+                .into_iter()
+                .filter_map(|command| match command {
+                    RuntimeCommand::PostMessage {
+                        channel_id,
+                        text,
+                        thread_ts,
+                        ..
+                    } => Some((channel_id, thread_ts, text)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                posts,
+                [(
+                    "C2".to_string(),
+                    Some("5.0".to_string()),
+                    "my reply".to_string()
+                )]
+            );
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn replying_to_a_broadcast_reply_opens_its_root_and_focuses_the_reply_box() {
+        run_gtk_test(|| {
+            use crate::timeline_message_widget::TimelineAction;
+            let window = reply_test_window();
+            window.imp().workspace.view.borrow_mut().apply_history(
+                "C1",
+                vec![
+                    reply_test_message("2.0", Some("1.0")),
+                    reply_test_message("1.0", None),
+                ],
+                false,
+                None,
+                false,
+                false,
+            );
+            let entry = window.imp().thread_entry.get();
+            window.handle_timeline_action(TimelineAction::OpenThread("2.0".to_string()));
+            assert_eq!(window.selected_thread_target(), target("C1", "1.0"));
+            pump_until(5000, || has_focus(&window, &entry));
+            assert!(has_focus(&window, &entry));
+
+            // Replying again returns to the open thread and keeps its text.
+            window.set_composer_canonical_text(ComposerTarget::Thread, "half a reply");
+            window.imp().message_entry.grab_focus();
+            assert!(!has_focus(&window, &entry));
+            window.handle_timeline_action(TimelineAction::OpenThread("1.0".to_string()));
+            pump_until(5000, || has_focus(&window, &entry));
+            assert!(has_focus(&window, &entry));
+            assert_eq!(window.selected_thread_target(), target("C1", "1.0"));
+            assert_eq!(
+                window.composer_rich_draft(ComposerTarget::Thread).text,
+                "half a reply"
+            );
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn replying_inside_the_thread_pane_keeps_the_thread_and_focuses_the_reply_box() {
+        run_gtk_test(|| {
+            let window = reply_test_window();
+            window.open_thread("C1", "1.0");
+            let reply = SlackMessage {
+                subtype: None,
+                ..reply_test_message("2.0", Some("1.0"))
+            };
+            window.populate_thread(
+                "C1",
+                "1.0",
+                Arc::new(vec![Arc::new(reply)]),
+                TimelineScrollBehavior::StickToBottom,
+            );
+            let pane = window.imp().thread_pane.get();
+            let reply_button = || {
+                widget_tree(&pane)
+                    .into_iter()
+                    .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
+                    .find(|button| button.tooltip_text().as_deref() == Some("Reply in thread"))
+            };
+            // Hovering a message row builds its quick bar.
+            pump_until(5000, || {
+                for widget in widget_tree(&pane) {
+                    for motion in controllers::<gtk::EventControllerMotion>(&widget) {
+                        motion.emit_by_name::<()>("enter", &[&1.0_f64, &1.0_f64]);
+                    }
+                }
+                reply_button().is_some()
+            });
+            window.imp().message_entry.grab_focus();
+            reply_button().expect("reply button").emit_clicked();
+
+            let entry = window.imp().thread_entry.get();
+            pump_until(5000, || has_focus(&window, &entry));
+            assert!(has_focus(&window, &entry));
+            assert_eq!(window.selected_thread_target(), target("C1", "1.0"));
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn typing_outside_a_text_field_focuses_the_composer_in_use() {
+        run_gtk_test(|| {
+            use gtk::gdk::{Key, ModifierType as M};
+            let window = reply_test_window();
+            let imp = window.imp();
+            let (message, thread) = (imp.message_entry.get(), imp.thread_entry.get());
+            let in_message_pane = gtk::Button::new();
+            imp.message_pane.append(&in_message_pane);
+            let in_thread_pane = gtk::Button::new();
+            imp.thread_pane.append(&in_thread_pane);
+            let text_field = gtk::Entry::new();
+            imp.message_pane.append(&text_field);
+            // Focuses `from`, types and reports whether `to` has the focus.
+            let moves = |from: &gtk::Widget, key: Key, state: M, to: &gtk::Widget| {
+                from.grab_focus();
+                assert!(has_focus(&window, from));
+                type_key(&window, key, state);
+                has_focus(&window, to)
+            };
+            let main = in_message_pane.upcast_ref::<gtk::Widget>();
+            let side = in_thread_pane.upcast_ref::<gtk::Widget>();
+            let field = text_field.upcast_ref::<gtk::Widget>();
+
+            assert!(moves(main, Key::a, M::empty(), message.upcast_ref()));
+            assert!(moves(
+                main,
+                Key::dead_acute,
+                M::empty(),
+                message.upcast_ref()
+            ));
+            assert!(moves(main, Key::a, M::CONTROL_MASK, main), "a shortcut");
+            assert!(moves(field, Key::a, M::empty(), field), "a text field");
+
+            window.open_thread("C1", "1.0");
+            pump_until(5000, || in_thread_pane.is_mapped() && thread.is_mapped());
+            assert!(moves(side, Key::a, M::empty(), thread.upcast_ref()));
+            assert!(moves(main, Key::a, M::empty(), message.upcast_ref()));
+
+            message.set_editable(false);
+            assert!(moves(main, Key::a, M::empty(), main), "a locked composer");
+            message.set_editable(true);
+            window.destroy();
+        });
+    }
+}
+
+#[test]
+fn composer_receives_dead_keys_and_compose_without_shortcut_modifiers() {
+    use gtk::gdk::{Key, ModifierType as M};
+    for key in [
+        Key::dead_acute,
+        Key::dead_grave,
+        Key::dead_circumflex,
+        Key::dead_diaeresis,
+        Key::dead_tilde,
+        Key::Multi_key,
+    ] {
+        assert!(composes_text(key), "{key:?}");
+        assert!(composer_typing_key(key, M::empty()), "{key:?}");
+        assert!(composer_typing_key(key, M::SHIFT_MASK), "{key:?}");
+        for modifier in [
+            M::CONTROL_MASK,
+            M::ALT_MASK,
+            M::SUPER_MASK,
+            M::META_MASK,
+            M::HYPER_MASK,
+        ] {
+            assert!(!composer_typing_key(key, modifier), "{key:?} {modifier:?}");
+        }
+    }
+    for key in [Key::a, Key::acute, Key::space, Key::Shift_L, Key::Escape] {
+        assert!(!composes_text(key), "{key:?}");
+    }
+    assert!(!composer_typing_key(Key::space, M::empty()));
+}
+
+#[test]
+fn typed_text_goes_to_the_focused_conversation_before_an_open_thread() {
+    use ComposerTarget::{Message, Thread};
+    // (focus in message pane, thread open, conversation visible)
+    for (state, expected) in [
+        ((false, false, false), None),
+        ((false, false, true), Some(Message)),
+        ((false, true, false), Some(Thread)),
+        ((false, true, true), Some(Thread)),
+        ((true, false, false), None),
+        ((true, false, true), Some(Message)),
+        ((true, true, false), Some(Thread)),
+        ((true, true, true), Some(Message)),
+    ] {
+        let (in_message_pane, thread_open, visible) = state;
+        assert_eq!(
+            type_to_compose_target(in_message_pane, thread_open, visible),
+            expected,
+            "{state:?}"
+        );
+    }
+}
+
+#[test]
+fn thread_input_keeps_shortcuts_and_accepts_printable_keys() {
+    use gtk::gdk::{Key, ModifierType as M};
+    for k in [Key::a, Key::slash, Key::eacute, Key::A] {
+        assert!(composer_typing_key(k, M::empty()));
+        assert!(composer_typing_key(k, M::SHIFT_MASK));
+        for modifier in [M::CONTROL_MASK, M::ALT_MASK, M::SUPER_MASK] {
+            assert!(!composer_typing_key(k, modifier));
+        }
+    }
+    for k in [Key::Return, Key::F11, Key::Tab, Key::Escape, Key::Down] {
+        assert!(!composer_typing_key(k, M::empty()));
     }
 }

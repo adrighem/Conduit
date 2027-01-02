@@ -41,8 +41,24 @@ pub fn upload_staging_dir() -> PathBuf {
     app_cache_dir().join("upload-staging")
 }
 
+pub(crate) const ENCRYPTED_STATE: &str = "state-encrypted-v1";
+
 pub fn state_cache_dir() -> PathBuf {
-    app_cache_dir().join("state")
+    // All entry points, including D-Bus search activation, use the same
+    // persistent choice. Restart to switch. An unreadable flag fails closed.
+    static DIRECTORY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIRECTORY
+        .get_or_init(|| {
+            let marker = xdg_dir("XDG_CONFIG_HOME", ".config", "conduit-config")
+                .join(APPLICATION_ID)
+                .join("encrypt-history");
+            app_cache_dir().join(if marker.try_exists().unwrap_or(true) {
+                ENCRYPTED_STATE
+            } else {
+                "state"
+            })
+        })
+        .clone()
 }
 
 pub fn slack_client_id() -> Option<String> {
@@ -76,6 +92,41 @@ fn env_value(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+// GSettings may start worker threads. Read a marker with std before GTK
+// starts so allocator and renderer choices apply to the entire process.
+pub fn low_memory_marker() -> PathBuf {
+    xdg_dir("XDG_CONFIG_HOME", ".config", "conduit-config")
+        .join(APPLICATION_ID)
+        .join("low-memory")
+}
+
+pub fn save_low_memory(marker: &std::path::Path, enabled: bool) -> std::io::Result<()> {
+    if enabled {
+        if let Some(parent) = marker.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match std::fs::File::create_new(marker) {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && marker.is_file() => Ok(()),
+            Err(e) => Err(e),
+        }
+    } else {
+        match std::fs::remove_file(marker) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}
+
+pub fn memory_override(args: impl Iterator<Item = std::ffi::OsString>) -> Option<bool> {
+    args.take_while(|arg| arg != "--")
+        .fold(None, |previous, arg| match arg.to_str() {
+            Some("--low-memory") => Some(true),
+            Some("--no-low-memory") => Some(false),
+            _ => previous,
+        })
+}
+
 fn user_cache_dir() -> PathBuf {
     xdg_dir("XDG_CACHE_HOME", ".cache", "conduit-cache")
 }
@@ -99,6 +150,27 @@ fn xdg_dir(env_name: &str, home_suffix: &str, temp_suffix: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_flags_override_the_saved_preference_only_for_one_launch() {
+        let marker = std::env::temp_dir()
+            .join(format!("conduit-memory-{}", std::process::id()))
+            .join("enabled");
+        let resolve = |args: &[&str]| {
+            memory_override(args.iter().map(std::ffi::OsString::from))
+                .unwrap_or_else(|| marker.is_file())
+        };
+        assert!(!resolve(&[]));
+        assert!(resolve(&["--low-memory"]));
+        assert!(!resolve(&["--", "--low-memory"]));
+        save_low_memory(&marker, true).unwrap();
+        assert!(resolve(&[]));
+        assert!(!resolve(&["--low-memory", "--no-low-memory"]));
+        assert!(resolve(&[]));
+        save_low_memory(&marker, false).unwrap();
+        assert!(!resolve(&[]));
+        std::fs::remove_dir(marker.parent().unwrap()).unwrap();
+    }
 
     #[test]
     fn persistent_cache_paths_live_under_app_cache_dir() {

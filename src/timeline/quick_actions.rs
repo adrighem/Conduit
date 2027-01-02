@@ -89,6 +89,25 @@ pub(crate) fn show_quick_bar_for(
     cache.built.replace(Some(key));
 }
 
+/// Marks the quick bar's recent reaction buttons.
+const QUICK_REACTION_CLASS: &str = "quick-reaction";
+
+/// Below this pane width the quick bar drops its recent reactions and keeps
+/// "Add reaction..." and the message actions, so it covers less of a message
+/// that has little room to begin with.
+pub(crate) const QUICK_BAR_COMPACT_BELOW: i32 = 560;
+
+/// Hides or shows the recent reaction buttons without rebuilding the bar.
+pub(crate) fn set_quick_bar_compact(quick_bar: &Box, compact: bool) {
+    let mut child = quick_bar.first_child();
+    while let Some(widget) = child {
+        if widget.has_css_class(QUICK_REACTION_CLASS) {
+            widget.set_visible(!compact);
+        }
+        child = widget.next_sibling();
+    }
+}
+
 /// Builds `quick_bar`'s buttons for the message `ts`, uncached.
 #[cfg(test)]
 pub(crate) fn rebuild_quick_bar(
@@ -148,6 +167,7 @@ fn build_quick_bar(
         btn.set_child(Some(&widget));
         btn.add_css_class("flat");
         btn.add_css_class("circular");
+        btn.add_css_class(QUICK_REACTION_CLASS);
         btn.set_tooltip_text(Some(&format!(":{}:", entry.name)));
         let target = target.clone();
         let name = entry.name.clone();

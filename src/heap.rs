@@ -29,9 +29,16 @@ const SOFT_RESIDENT_LIMIT_BYTES: usize = 280 * 1024 * 1024;
 /// trims again, so memory that is really in use is not trimmed every tick.
 const RETRIM_GROWTH_BYTES: usize = 32 * 1024 * 1024;
 
+static COMPACT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+pub(crate) fn compact() -> bool {
+    COMPACT.get().copied().unwrap_or(false)
+}
+
 /// Sets the allocator policy. Call once at startup, before any other thread
 /// exists. A setting the user made through the environment wins.
 pub(crate) fn configure(low_memory: bool) {
+    let _ = COMPACT.set(low_memory);
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         let tunables = std::env::var("GLIBC_TUNABLES").unwrap_or_default();
@@ -154,7 +161,7 @@ pub(crate) fn log_usage(label: &str) {
     not(all(target_os = "linux", target_env = "gnu")),
     allow(unused_variables)
 )]
-fn trim_now(reason: &str) {
+pub(crate) fn trim_now(reason: &str) {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         let before = resident_bytes().unwrap_or(0);

@@ -20,6 +20,7 @@ BuildRequires:  pkgconfig(gdk-pixbuf-2.0)
 BuildRequires:  pkgconfig(gtk4)
 BuildRequires:  pkgconfig(gtksourceview-5)
 BuildRequires:  pkgconfig(libadwaita-1)
+BuildRequires:  pkgconfig(openssl)
 BuildRequires:  python3-gobject
 BuildRequires:  rust >= 1.89
 
@@ -52,6 +53,7 @@ CARGO_NET_OFFLINE=true %meson_test --no-suite rust-lint
 %files
 %doc %{_docdir}/%{name}/README.md
 %license %{_datadir}/licenses/%{name}/LICENSE
+%license %{_datadir}/licenses/%{name}/LICENSE-sqlcipher
 %{_bindir}/conduit
 %{_datadir}/applications/eu.vanadrighem.conduit.desktop
 %{_datadir}/conduit/conduit.gresource

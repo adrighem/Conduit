@@ -19,6 +19,7 @@ use super::model::*;
 use super::quick_actions::*;
 use super::row::*;
 
+const COMPACT_POOLED_MESSAGE_ROWS: usize = 32;
 const MAX_POOLED_MESSAGE_ROWS: usize = 128;
 const MAX_POOLED_SEPARATOR_ROWS: usize = 32;
 
@@ -171,7 +172,11 @@ impl Default for TimelineRowPool {
     fn default() -> Self {
         Self {
             bound_rows: HashMap::new(),
-            messages: super::cache::BoundedLru::new(MAX_POOLED_MESSAGE_ROWS),
+            messages: super::cache::BoundedLru::new(if crate::heap::compact() {
+                COMPACT_POOLED_MESSAGE_ROWS
+            } else {
+                MAX_POOLED_MESSAGE_ROWS
+            }),
             separators: super::cache::BoundedLru::new(MAX_POOLED_SEPARATOR_ROWS),
         }
     }
@@ -378,6 +383,11 @@ pub(super) fn popdown_current_popover(current_popover: &RefCell<Option<gtk::Popo
         popover.popdown();
     }
 }
+
+/// How far the hover bar sits above the top of its row's content. With an
+/// author line the bar then ends where the message text starts, so it covers
+/// the author line and the row padding, never the text.
+const QUICK_BAR_RAISE: f32 = 11.0;
 
 fn schedule_quick_bar_hide(
     source: &'static str,
@@ -701,6 +711,10 @@ impl NativeTimelineView {
                                     .as_ref()
                                     .is_some_and(|(_, thread_ts)| thread_ts.is_none()),
                             },
+                        );
+                        set_quick_bar_compact(
+                            &quick_bar,
+                            overlay.width() < QUICK_BAR_COMPACT_BELOW,
                         );
                         quick_bar.set_visible(true);
                         overlay.queue_allocate();
@@ -1376,7 +1390,7 @@ impl NativeTimelineView {
                 let x = (bounds.x() + bounds.width() - bar_w as f32 - 8.0)
                     .max(4.0)
                     .min(max_x.max(4.0));
-                let y = bounds.y().max(0.0).min(max_y);
+                let y = (bounds.y() - QUICK_BAR_RAISE).max(0.0).min(max_y);
                 Some(gtk::gdk::Rectangle::new(
                     x.round() as i32,
                     y.round() as i32,
@@ -1507,6 +1521,14 @@ impl NativeTimelineView {
                     child.remove_css_class(FOCUS_TARGET_CLASS);
                 }
             }
+        });
+    }
+
+    /// Only detached widgets can be discarded without a rebind or scroll change.
+    pub(crate) fn release_detached_rows(&self) {
+        mutate_pool(&self.row_pool, |pool| PoolGarbage {
+            messages: pool.messages.clear(),
+            separators: pool.separators.clear(),
         });
     }
 

@@ -304,14 +304,47 @@ for the full policy.
 - Clipboard images are temporarily encoded as PNG files in the cache's
   `upload-staging` directory. They are normally removed when the upload task ends;
   leftovers from a crash are cleared at the next startup.
-- Drafts and preferences are stored through GSettings. Cache and settings data have
-  no additional application-level encryption.
+- Drafts and preferences are stored through GSettings. Cache and settings data
+  are unencrypted by default. See the opt-in history protection below.
 - **Sign Out** attempts to remove the saved user-session credential and active
   workspace selection. It reports keyring deletion failures but still completes. It
   does not remove the separately saved Socket Mode app token, cached workspace data,
   or drafts.
 - Huddle media, portal sessions, SDP, ICE candidates, and TURN credentials are
   ephemeral and are not written to Conduit's cache or settings.
+
+### Optional encrypted history (experimental)
+
+Conduit can store the workspace database and its write-ahead log using
+SQLCipher. To try it, quit Conduit completely, then create an empty file
+named `encrypt-history` in the application's configuration directory.
+
+| Installation | Configuration directory |
+| --- | --- |
+| Native | `$XDG_CONFIG_HOME/eu.vanadrighem.conduit/` (usually `~/.config/eu.vanadrighem.conduit/`) |
+| Flatpak | `~/.var/app/eu.vanadrighem.conduit/config/eu.vanadrighem.conduit/` |
+
+Restart Conduit online to populate a **new** cache in
+`state-encrypted-v1/`. The original `state/` remains in plaintext.
+Removing the marker and restarting resumes the original cache. Avoid
+adding or removing the marker while offline. The two caches are independent.
+
+The first writer saves a random key in Secret Service. Keep the keyring
+available and backed up. Losing that entry makes the encrypted history
+unreadable. If the key is unavailable, restore keyring access and restart.
+If the entry is gone for good (a keyring reset, a new machine), quit
+Conduit and delete `state-encrypted-v1/` below Conduit's XDG cache
+directory. The next start saves a new key and refills the cache from Slack.
+Shell search only sees encrypted history after the app unlocks it.
+After a dismissed unlock, restart Conduit to try again. Once the key is
+available, an unreadable or corrupt cache is rebuilt from Slack, including
+when the stored key no longer matches. Offline history may be unavailable
+until the next sync. The process keeps its key until exit. Signing out leaves the cache and its
+key in place.
+
+This protects copies of the database. A running, unlocked desktop can
+still display messages. Downloads, previews, drafts, preferences, theme
+files, old caches and backups remain outside this protection.
 
 General `--debug` output can contain private workspace metadata such as channel names,
 user IDs, timestamps, and unread counts. `--debug-auth` omits tokens, authorization
@@ -350,6 +383,17 @@ navigation.
 Workspace-scoped links must match the connected workspace. Ordinary Slack HTTPS
 links remain in the browser unless Slack or the browser hands off a `slack://` URI.
 
+### Slash commands
+
+Start a message with `/name` to run a Slack command, with its arguments after a
+space. Conduit hands the command to Slack as typed; Slack decides whether it exists
+and whether your sign-in may run it. `/giphy` and `/teams-calls` also run from a
+unique prefix (`/teams`).
+
+If Slack refuses, nothing is posted, your text stays in the composer and the status
+line shows Slack's reason. To post a line that starts with a slash as ordinary text,
+start it with a space. Conduit never posts a refused command as a message by itself.
+
 ### Keyboard shortcuts
 
 | Action | Shortcut |
@@ -381,16 +425,23 @@ Usage: conduit [OPTIONS] [slack://URI ...]
 -c, --connect       Disconnect the active runtime session and open the connection flow
 -d, --debug         Enable general diagnostics, including OAuth stages
     --debug-auth    Enable OAuth diagnostics only
-    --low-memory    Use lower-memory rendering and allocator settings on startup
+    --low-memory       Enable low-memory mode for this launch
+    --no-low-memory    Disable low-memory mode for this launch
 ```
 
 At most 16 positional Slack URIs are handled per invocation.
 
-Conduit already returns freed memory to the system and shows inline images at
-display size. For a smaller footprint still, quit Conduit and restart with
-`conduit --low-memory`: it draws with GTK's Cairo renderer (unless
-`GSK_RENDERER` is set) and uses stricter allocator settings on Linux systems
-with glibc, at some cost in scrolling and rendering speed.
+### Memory use
+
+Low-memory mode is off by default. Enable it in **Preferences → Memory**,
+then quit and restart Conduit. It selects Cairo unless you set `GSK_RENDERER`,
+uses tighter glibc allocator settings and keeps fewer decoded images and
+offscreen rows. Scrolling may cost more CPU. For a single launch, the last
+`--low-memory` or `--no-low-memory` flag overrides the saved preference.
+
+After a minute out of focus or a desktop low-memory warning, Conduit
+releases detached message widgets and reusable media and text caches.
+Visible rows, drafts, read state and the offline database stay in place.
 
 ## Troubleshooting and support
 
@@ -427,7 +478,7 @@ The default build requires:
   version in `rust-toolchain.toml`, currently 1.97.1.
 - Meson 1.0 or newer, Ninja, CMake, a C compiler, pkg-config, and gettext.
 - Development packages for GTK4, libadwaita 1.7 or newer, GdkPixbuf, GLib/GIO,
-  and D-Bus.
+  OpenSSL and D-Bus.
 - Python 3 with PyGObject and GdkPixbuf introspection for the headless UI tests.
 - A running Secret Service-compatible keyring when connecting a workspace.
 
@@ -486,3 +537,35 @@ before starting larger work.
 
 Conduit is licensed under the
 [GNU General Public License v3.0 or later](https://github.com/adrighem/Conduit/blob/main/LICENSE).
+
+### SQLCipher notice
+
+Packages install this notice as `LICENSE-sqlcipher` next to Conduit's own
+license.
+
+```text
+Copyright (c) 2025, ZETETIC LLC
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of the ZETETIC LLC nor the
+      names of its contributors may be used to endorse or promote products
+      derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY ZETETIC LLC ''AS IS'' AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL ZETETIC LLC BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
