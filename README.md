@@ -257,7 +257,9 @@ release changes.
 ## Optional realtime updates
 
 OAuth workspaces work without Socket Mode through cached state, manual refresh, and
-direct Web API calls. To add live message, reaction, profile, huddle, and conversation
+direct Web API calls. Without a live connection, a focused Conduit window checks the
+open conversation and open thread for new messages every 10 seconds; other
+conversations update when you select them or refresh. To add live message, reaction, profile, huddle, and conversation
 updates:
 
 1. In the same Slack app, open **Socket Mode** and enable it.

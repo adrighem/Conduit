@@ -652,6 +652,8 @@ mod imp {
         pub(super) avatar_user_index: RefCell<AvatarUserIndex>,
         pub custom_emojis: StampedCell<Arc<HashMap<String, String>>>,
         pub realtime_status: Cell<RealtimeStatus>,
+        pub last_visible_poll: Cell<Option<Instant>>,
+        pub visible_poll_timer: RefCell<Option<glib::SourceId>>,
         pub(super) message_composer_completion: RefCell<Option<ComposerCompletion>>,
         pub(super) thread_composer_completion: RefCell<Option<ComposerCompletion>>,
         pub(super) message_composer_toolbar: RefCell<Option<ComposerToolbar>>,
@@ -1027,6 +1029,9 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let Some(timer) = self.visible_poll_timer.borrow_mut().take() {
+                timer.remove();
+            }
             if let Some(provider) = self.composer_format_css_provider.borrow_mut().take() {
                 gtk::style_context_remove_provider_for_display(&self.obj().display(), &provider);
             }
@@ -1446,6 +1451,11 @@ const COMPOSER_TARGETS: [ComposerTarget; 2] = [ComposerTarget::Message, Composer
 const UI_EVENT_BATCH_LIMIT: usize = 8;
 const MAX_PENDING_SLACK_URIS: usize = 16;
 const MAX_PENDING_MESSAGE_NOTIFICATIONS: usize = 128;
+/// How often a focused window polls its open conversation while no realtime
+/// connection is online.
+const VISIBLE_POLL_INTERVAL: Duration = Duration::from_secs(10);
+/// How often the poll timer checks whether a poll is due.
+const VISIBLE_POLL_TICK_SECONDS: u32 = 5;
 
 #[derive(Debug, Clone)]
 enum ComposerCompletionToken {
@@ -3861,6 +3871,49 @@ impl ConduitWindow {
         })
     }
 
+    /// Polls the open conversation and its open thread while no realtime
+    /// connection is online, so they do not stay frozen until a manual
+    /// refresh. Only a focused window polls; other conversations are fetched
+    /// when selected.
+    fn poll_visible_messages(&self) {
+        if self.is_active() {
+            self.poll_visible_messages_now();
+        }
+    }
+
+    /// One poll, at most once per `VISIBLE_POLL_INTERVAL`. Returns whether
+    /// it was sent.
+    fn poll_visible_messages_now(&self) -> bool {
+        let imp = self.imp();
+        if !self.realtime_status().needs_visible_poll()
+            || imp.workspace.lifecycle() != WorkspaceLifecycle::Ready
+            || imp
+                .last_visible_poll
+                .get()
+                .is_some_and(|last| last.elapsed() < VISIBLE_POLL_INTERVAL)
+        {
+            return false;
+        }
+        let view = imp.workspace.view.borrow();
+        // A linked message keeps its context view; a poll would end it.
+        let Some(channel_id) = self
+            .visible_channel_id()
+            .filter(|id| !view.has_channel_context(id))
+        else {
+            return false;
+        };
+        let thread_ts = view
+            .selected_thread_target()
+            .filter(|(id, ts)| *id == channel_id && !view.has_thread_context(id, ts))
+            .map(|(_, ts)| ts.to_owned());
+        drop(view);
+        imp.last_visible_poll.set(Some(Instant::now()));
+        self.send_command(RuntimeCommand::SyncVisible {
+            channel_id,
+            thread_ts,
+        })
+    }
+
     fn set_realtime_status(&self, status: RealtimeStatus) {
         let previous = self.imp().realtime_status.replace(status);
         if previous == status {
@@ -4521,7 +4574,21 @@ impl ConduitWindow {
             &self.imp().thread_view_box.get(),
         );
         *self.imp().thread_pane_controller.borrow_mut() = Some(thread_pane);
-        self.connect_is_active_notify(|window| window.sync_timelines_window_active());
+        self.connect_is_active_notify(|window| {
+            window.sync_timelines_window_active();
+            if window.is_active() {
+                window.poll_visible_messages();
+            }
+        });
+        let weak = self.downgrade();
+        let timer = glib::timeout_add_seconds_local(VISIBLE_POLL_TICK_SECONDS, move || {
+            let Some(window) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            window.poll_visible_messages();
+            glib::ControlFlow::Continue
+        });
+        self.imp().visible_poll_timer.replace(Some(timer));
         self.sync_timelines_window_active();
 
         self.show_message_placeholder(&gettext("Select a conversation"));

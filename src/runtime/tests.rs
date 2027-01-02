@@ -7761,6 +7761,9 @@ fn expected_runtime_admission(command: &RuntimeCommand) -> RuntimeAdmissionPolic
         RuntimeCommand::RefreshConversations => {
             RuntimeAdmissionPolicy::coalescible(RuntimeAdmissionKey::WorkspaceRefresh)
         }
+        RuntimeCommand::SyncVisible { .. } => {
+            RuntimeAdmissionPolicy::coalescible(RuntimeAdmissionKey::VisibleSync)
+        }
         RuntimeCommand::DiscoverConversations => RuntimeAdmissionPolicy::coalescible(
             RuntimeAdmissionKey::ConversationDiscovery(ConversationDiscoveryScope::Full),
         ),
@@ -7891,6 +7894,7 @@ fn expected_legacy_scheduling(
             (true, None, RuntimeTaskLane::Interactive)
         }
         RuntimeCommand::RefreshConversations
+        | RuntimeCommand::SyncVisible { .. }
         | RuntimeCommand::DiscoverConversations
         | RuntimeCommand::LoadActivity
         | RuntimeCommand::LoadUser { .. }
@@ -7943,6 +7947,10 @@ fn runtime_command_fixtures() -> Vec<RuntimeCommand> {
         RuntimeCommand::Disconnect,
         RuntimeCommand::RefreshConversations,
         RuntimeCommand::UpdateAttentionPreferences(AttentionPreferences::default()),
+        RuntimeCommand::SyncVisible {
+            channel_id: "C1".into(),
+            thread_ts: None,
+        },
         RuntimeCommand::DiscoverConversations,
         RuntimeCommand::JoinConversation {
             channel_id: "C1".to_string(),
@@ -8126,7 +8134,7 @@ fn runtime_command_fixtures() -> Vec<RuntimeCommand> {
 #[test]
 fn runtime_command_admission_metadata_is_exhaustive_and_behavior_neutral() {
     let commands = runtime_command_fixtures();
-    assert_eq!(commands.len(), 48);
+    assert_eq!(commands.len(), 49);
 
     for command in commands {
         let descriptor = command.descriptor();
@@ -10143,6 +10151,12 @@ fn spawn_method_counting_slack_server() -> MethodCountingSlackServer {
                 .to_string();
             thread_methods.lock().unwrap().push(method.clone());
             let body = match method.as_str() {
+                "conversations.history" => {
+                    r#"{"ok":true,"messages":[{"ts":"10.000001","user":"U1","text":"incoming"}]}"#
+                }
+                "conversations.replies" => {
+                    r#"{"ok":true,"messages":[{"ts":"10.000001","user":"U1","text":"incoming"},{"ts":"11.000001","thread_ts":"10.000001","user":"U2","text":"reply"}]}"#
+                }
                 "users.list" => {
                     r#"{"ok":true,"members":[{"id":"U0","name":"ada"},{"id":"U1","name":"bob","is_bot":true}]}"#
                 }
@@ -12644,4 +12658,35 @@ fn refused_slash_command_names_slacks_code_and_the_way_to_post_text() {
     assert!(!failure("chat.postMessage", "missing_scope")
         .message
         .contains("Start with a space"));
+}
+
+#[test]
+fn visible_sync_fetches_open_channel_and_thread_without_navigation() {
+    admission_test_runtime().block_on(async {
+        let server = spawn_method_counting_slack_server();
+        let mut connection = test_runtime_connection();
+        connection.slack.api_base_url = format!("http://{}/api", server.address);
+        let (sender, _receiver) = runtime_event_channel();
+        let events = RuntimeEventSender {
+            sender,
+            session: SessionId::default().next(),
+            request: None,
+            fallback: OperationContext::new(
+                RuntimeOperation::VisibleSync,
+                RuntimeTarget::Workspace,
+            ),
+            workspace_patch_send_gate: None,
+        };
+        sync_visible_messages(&connection, &events, "C1", Some("10.000001".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            connection.workspace.history("C1")[0].text.as_deref(),
+            Some("incoming")
+        );
+        assert_eq!(
+            server.finish(),
+            ["conversations.history", "conversations.replies"]
+        );
+    });
 }
